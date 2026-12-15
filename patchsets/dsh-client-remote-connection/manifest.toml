@@ -1,0 +1,11 @@
+schema_version = 1
+
+[upstream]
+name = "@deepseek-ai/dsh-client-remote-connection"
+kind = "npm_dir"
+verify_signature = false
+target_dir = "$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh-client-remote-connection"
+target_dir_fallback = "$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-remote-connection"
+spec_file = "specs/0001-csp-worker-and-samesite-lax.spec"
+test_runner = "node"
+apply_patch = true

@@ -1,6 +1,7 @@
 use crate::{sha256_file, GateOutcome, Logger};
+use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8,6 +9,7 @@ pub enum UpstreamKind {
     Git,
     Tarball,
     SourceArchive,
+    NpmDir,
 }
 
 #[derive(Debug, Clone)]
@@ -18,6 +20,11 @@ pub struct Manifest {
     pub pinned_commit: Option<String>,
     pub pinned_sha256: Option<String>,
     pub verify_signature: bool,
+    pub target_dir: Option<PathBuf>,
+    pub target_dir_fallbacks: Vec<PathBuf>,
+    pub spec_file: Option<PathBuf>,
+    pub test_runner: Option<String>,
+    pub apply_patch: bool,
 }
 
 fn unquote(val: &str) -> String {
@@ -36,12 +43,35 @@ fn is_hex_len(s: &str, expected_len: usize) -> bool {
     s.len() == expected_len && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+fn expand_path(base_dir: &Path, raw: &str) -> PathBuf {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Some(h) = home {
+            return h.join(rest);
+        }
+    } else if let Some(rest) = raw
+        .strip_prefix("$HOME/")
+        .or_else(|| raw.strip_prefix("${HOME}/"))
+    {
+        if let Some(h) = home {
+            return h.join(rest);
+        }
+    }
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        p
+    } else {
+        base_dir.join(p)
+    }
+}
+
 impl Manifest {
     /// Fail-closed parser for `manifest.toml` upstream integrity fields.
     /// Rejects unknown keys, mutable refs (non-40-char SHAs), and omitted `verify_signature`.
     pub fn load(path: &Path) -> Result<Self, String> {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("failed to read manifest {}: {}", path.display(), e))?;
+        let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
 
         let mut schema_version: Option<u32> = None;
         let mut upstream_name: Option<String> = None;
@@ -49,6 +79,11 @@ impl Manifest {
         let mut pinned_commit: Option<String> = None;
         let mut pinned_sha256: Option<String> = None;
         let mut verify_signature: Option<bool> = None;
+        let mut target_dir: Option<PathBuf> = None;
+        let mut target_dir_fallbacks: Vec<PathBuf> = Vec::new();
+        let mut spec_file: Option<PathBuf> = None;
+        let mut test_runner: Option<String> = None;
+        let mut apply_patch: bool = true;
 
         for (idx, raw_line) in content.lines().enumerate() {
             let line = raw_line.trim();
@@ -93,6 +128,7 @@ impl Manifest {
                         "git" => UpstreamKind::Git,
                         "tarball" => UpstreamKind::Tarball,
                         "source_archive" => UpstreamKind::SourceArchive,
+                        "npm_dir" => UpstreamKind::NpmDir,
                         other => {
                             return Err(format!(
                                 "{}:{}: unsupported upstream kind '{}'",
@@ -137,6 +173,60 @@ impl Manifest {
                         }
                     });
                 }
+                "target_dir" => {
+                    if val.is_empty() {
+                        return Err(format!(
+                            "{}:{}: target_dir must not be empty",
+                            path.display(),
+                            idx + 1
+                        ));
+                    }
+                    target_dir = Some(expand_path(base_dir, &val));
+                }
+                "target_dir_fallback" => {
+                    if val.is_empty() {
+                        return Err(format!(
+                            "{}:{}: target_dir_fallback must not be empty",
+                            path.display(),
+                            idx + 1
+                        ));
+                    }
+                    target_dir_fallbacks.push(expand_path(base_dir, &val));
+                }
+                "spec_file" => {
+                    if val.is_empty() {
+                        return Err(format!(
+                            "{}:{}: spec_file must not be empty",
+                            path.display(),
+                            idx + 1
+                        ));
+                    }
+                    spec_file = Some(expand_path(base_dir, &val));
+                }
+                "test_runner" => {
+                    if val.is_empty() {
+                        return Err(format!(
+                            "{}:{}: test_runner must not be empty",
+                            path.display(),
+                            idx + 1
+                        ));
+                    }
+                    test_runner = Some(val);
+                }
+                "apply_patch" => {
+                    apply_patch = match val.as_str() {
+                        "true" => true,
+                        "false" => false,
+                        other => {
+                            return Err(format!(
+                                "{}:{}: apply_patch must be true or false (got '{}')",
+                                path.display(),
+                                idx + 1,
+                                other
+                            ));
+                        }
+                    };
+                }
                 "repo" => {}
                 other => {
                     return Err(format!(
@@ -179,6 +269,20 @@ impl Manifest {
                     ));
                 }
             }
+            UpstreamKind::NpmDir => {
+                if target_dir.is_none() {
+                    return Err(format!(
+                        "{}: kind='npm_dir' requires 'target_dir'",
+                        path.display()
+                    ));
+                }
+                if spec_file.is_none() {
+                    return Err(format!(
+                        "{}: kind='npm_dir' requires 'spec_file'",
+                        path.display()
+                    ));
+                }
+            }
         }
 
         Ok(Self {
@@ -188,13 +292,41 @@ impl Manifest {
             pinned_commit,
             pinned_sha256,
             verify_signature,
+            target_dir,
+            target_dir_fallbacks,
+            spec_file,
+            test_runner,
+            apply_patch,
         })
+    }
+
+    /// Resolve the first existing target directory among `target_dir` and `target_dir_fallbacks`.
+    pub fn resolve_target_dir(&self) -> Result<PathBuf, String> {
+        let mut checked = Vec::new();
+        if let Some(ref primary) = self.target_dir {
+            if primary.is_dir() {
+                return Ok(primary.clone());
+            }
+            checked.push(primary.display().to_string());
+        }
+        for fb in &self.target_dir_fallbacks {
+            if fb.is_dir() {
+                return Ok(fb.clone());
+            }
+            checked.push(fb.display().to_string());
+        }
+        Err(format!(
+            "{}: target_dir not found (checked: {})",
+            self.upstream_name,
+            checked.join(", ")
+        ))
     }
 }
 
 /// Gate 0: Verify upstream source integrity before running any patch/build/test gates.
 /// - For `git`: verifies `HEAD^{commit}` equals `pinned_commit` and optionally runs `git verify-commit HEAD`.
 /// - For `tarball` / `source_archive`: verifies archive SHA-256 equals `pinned_sha256`.
+/// - For `npm_dir`: verifies `package.json` exists in the installed package directory (and optional `pinned_sha256`).
 pub fn gate0_verify_upstream(
     manifest: &Manifest,
     target_path: &Path,
@@ -271,6 +403,36 @@ pub fn gate0_verify_upstream(
                 return Ok(GateOutcome::UpstreamPinMismatch(msg));
             }
             logger.log(&format!("gate0: PASS archive pinned_sha256 {}", expected));
+            Ok(GateOutcome::Pass)
+        }
+        UpstreamKind::NpmDir => {
+            let pkg_json = target_path.join("package.json");
+            if !pkg_json.is_file() {
+                let msg = format!(
+                    "{}: package.json not found in {}",
+                    manifest.upstream_name,
+                    target_path.display()
+                );
+                logger.log(&format!("gate0: UPSTREAM_PIN_MISMATCH {}", msg));
+                return Ok(GateOutcome::UpstreamPinMismatch(msg));
+            }
+            if let Some(expected) = manifest.pinned_sha256.as_deref() {
+                let actual = sha256_file(&pkg_json)?;
+                if actual != expected {
+                    let msg = format!(
+                        "{}: package.json expected pinned_sha256 {}, actual {}",
+                        manifest.upstream_name, expected, actual
+                    );
+                    logger.log(&format!("gate0: UPSTREAM_PIN_MISMATCH {}", msg));
+                    return Ok(GateOutcome::UpstreamPinMismatch(msg));
+                }
+                logger.log(&format!(
+                    "gate0: PASS npm_dir package.json pinned_sha256 {}",
+                    expected
+                ));
+            } else {
+                logger.log(&format!("gate0: PASS npm_dir {}", target_path.display()));
+            }
             Ok(GateOutcome::Pass)
         }
     }

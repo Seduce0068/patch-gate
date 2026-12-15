@@ -2,7 +2,8 @@ use patch_gate::manifest::{gate0_verify_upstream, Manifest};
 use patch_gate::spec::{prepare_fix_bundle, ParsedPatchSpec};
 use patch_gate::{
     gate1_strict_apply, gate2_watched_symbols, gate3_verify_protected_hashes, gate4_atomic_promote,
-    run_spec_check, sha256_file, GateOutcome, Logger, ProtectedFileSpec, WatchedFile,
+    run_npm_dir_manifest_check, run_spec_check, sha256_file, GateOutcome, Logger,
+    ProtectedFileSpec, WatchedFile,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ fn usage() {
         "Usage:
   patch-gate hash-file <path>
   patch-gate gate0 <manifest_file> <repo_or_archive_path> [--log-file <path>]
+  patch-gate check --manifest <manifest_file> [--log-file <path>]
   patch-gate check <repo> <old_ref> <new_ref> <spec_file> [--manifest <manifest_file>] [--diag-out <md_path>] [--log-file <path>]
   patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
   patch-gate gate1 <worktree> <patch_file> [--apply] [--log-file <path>]
@@ -124,6 +126,25 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        "check" if args.len() == 1 => {
+            let Some(ref mp) = manifest_opt else {
+                usage();
+                return ExitCode::from(2);
+            };
+            match Manifest::load(mp) {
+                Ok(mf) => match run_npm_dir_manifest_check(&mf, &mut logger) {
+                    Ok(out) => report(out),
+                    Err(e) => {
+                        eprintln!("ERROR: {}", e);
+                        ExitCode::from(2)
+                    }
+                },
+                Err(e) => {
+                    eprintln!("MANIFEST_ERROR: {}", e);
+                    ExitCode::from(2)
+                }
+            }
+        }
         "check" if args.len() == 5 => {
             let loaded_manifest = match manifest_opt {
                 Some(ref mp) => match Manifest::load(mp) {
