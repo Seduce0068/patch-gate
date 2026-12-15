@@ -3,6 +3,7 @@ schema_version = 1
 [upstream]
 name = "@deepseek-ai/dsh-client-remote-connection"
 kind = "npm_dir"
+pinned_sha256 = "92f9a9eff74099d1001c781959558743239c963b8651df19a0240c8c4b15e43d"
 verify_signature = false
 target_dir = "$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh-client-remote-connection"
 target_dir_fallback = "$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-remote-connection"

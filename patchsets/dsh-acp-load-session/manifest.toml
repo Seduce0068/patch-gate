@@ -3,6 +3,7 @@ schema_version = 1
 [upstream]
 name = "@deepseek-ai/dsh-acp"
 kind = "npm_dir"
+pinned_sha256 = "37e7616e1b5ede888516207e4d927e27fcefaa914c5f99babbc3de45d2b08a60"
 verify_signature = false
 target_dir = "$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-acp"
 target_dir_fallback = "$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh-acp"

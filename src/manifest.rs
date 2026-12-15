@@ -305,6 +305,12 @@ impl Manifest {
                         path.display()
                     ));
                 }
+                if pinned_sha256.is_none() {
+                    return Err(format!(
+                        "{}: kind='npm_dir' requires 'pinned_sha256' (package.json hash)",
+                        path.display()
+                    ));
+                }
             }
         }
 
