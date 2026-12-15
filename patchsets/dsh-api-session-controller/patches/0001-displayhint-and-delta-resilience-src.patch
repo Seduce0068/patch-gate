@@ -1,0 +1,196 @@
+diff --git a/src/client/sessions/list-display-cache.ts b/src/client/sessions/list-display-cache.ts
+new file mode 100644
+index 0000000..e6ef494
+--- /dev/null
++++ b/src/client/sessions/list-display-cache.ts
+@@ -0,0 +1,50 @@
++/** Display-only session list hint. Never mutates authoritative state. */
++
++const KEY = 'dsh:session-list-display:v1'
++const TTL_MS = 6 * 60 * 60 * 1000
++
++/** Fields required to paint a list row without opening a session. */
++export interface DisplayRow {
++  readonly sessionId: string
++  readonly title?: string
++  readonly cwd?: string
++  readonly updatedAt: number
++  readonly running: boolean
++  readonly blank: boolean
++  readonly parentSessionId?: string
++  readonly origin?: 'subagent' | 'side'
++  readonly formatStatus?: 'current' | 'migration-required'
++}
++
++interface Envelope {
++  readonly savedAt: number
++  readonly rows: readonly DisplayRow[]
++}
++
++/** Read a fresh display hint; any failure yields no hint. */
++export function readDisplayHint(): readonly DisplayRow[] | undefined {
++  try {
++    if (typeof localStorage === 'undefined') return undefined
++    const raw = localStorage.getItem(KEY)
++    if (raw === null) return undefined
++    const parsed = JSON.parse(raw) as Envelope
++    if (!Number.isSafeInteger(parsed.savedAt) || Date.now() - parsed.savedAt > TTL_MS) {
++      localStorage.removeItem(KEY)
++      return undefined
++    }
++    if (!Array.isArray(parsed.rows)) return undefined
++    return parsed.rows as readonly DisplayRow[]
++  } catch {
++    return undefined
++  }
++}
++
++/** Save a display hint; failures are ignored (best effort). */
++export function writeDisplayHint(rows: readonly DisplayRow[]): void {
++  try {
++    if (typeof localStorage === 'undefined') return
++    localStorage.setItem(KEY, JSON.stringify({ savedAt: Date.now(), rows }))
++  } catch {
++    /* storage full or blocked — the next host response is authoritative */
++  }
++}
+diff --git a/src/client/sessions/manager.ts b/src/client/sessions/manager.ts
+index 46d48ad..30059ac 100644
+--- a/src/client/sessions/manager.ts
++++ b/src/client/sessions/manager.ts
+@@ -1,7 +1,7 @@
+ /** Host catalog, durable projection caches, and explicitly retained Client instances. */
+ 
+ import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
+-import { SessionSeq, type SessionId, type SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
++import { SessionId, SessionSeq, type SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
+ import type { SessionProjectionMap, SessionProjectionViewValues } from '@deepseek-ai/dsh-session-projection/types'
+ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
+ import type {
+@@ -26,6 +26,7 @@ import { ProjectionValueStore } from './projection-store.ts'
+ import { Session } from './session.ts'
+ import type { SessionRemotes } from './remotes.ts'
+ import type { SessionTarget } from '../contract/sessions.ts'
++import { readDisplayHint, writeDisplayHint } from './list-display-cache.ts'
+ 
+ function sessionSeqCursor(value: number): SessionSeqCursor {
+   return value === -1 ? -1 : SessionSeq(value)
+@@ -427,6 +428,20 @@ export class SessionManager {
+           }
+           const summaries = mutations.reduce(applyMutation, baseline)
+           this.summaries = summaries
++          writeDisplayHint(summaries.map((summary) => {
++            const title = this.projectionStores.get(summary.sessionId)?.get('title')
++            return {
++              sessionId: String(summary.sessionId),
++              updatedAt: summary.updatedAt,
++              running: summary.running,
++              blank: summary.blank,
++              ...(typeof title === 'string' ? { title } : {}),
++              ...(summary.cwd === undefined ? {} : { cwd: summary.cwd }),
++              ...(summary.parentSessionId === undefined ? {} : { parentSessionId: String(summary.parentSessionId) }),
++              ...(summary.origin === undefined ? {} : { origin: summary.origin }),
++              ...(summary.formatStatus === undefined ? {} : { formatStatus: summary.formatStatus }),
++            }
++          }))
+           // A full list can remove identities without a removal frame.
+           const retained = this.retainedIds(summaries)
+           for (const sessionId of this.engagedSessions) this.pruneEngagement(sessionId, retained)
+@@ -763,7 +778,21 @@ export class SessionManager {
+   }
+ 
+   private buildListSnapshot(): SessionListSnapshot {
+-    const merged: TitledSessionSummary[] = this.summaries.map((summary) => {
++    const source: readonly TitledSessionSummary[] = this.summaries.length === 0
++      ? (readDisplayHint() ?? []).map(row => ({
++        sessionId: SessionId(row.sessionId),
++        updatedAt: row.updatedAt,
++        running: row.running,
++        agentAvailable: true,
++        blank: row.blank,
++        ...(row.title === undefined ? {} : { title: row.title }),
++        ...(row.cwd === undefined ? {} : { cwd: row.cwd }),
++        ...(row.parentSessionId === undefined ? {} : { parentSessionId: SessionId(row.parentSessionId) }),
++        ...(row.origin === undefined ? {} : { origin: row.origin }),
++        ...(row.formatStatus === undefined ? {} : { formatStatus: row.formatStatus }),
++      }))
++      : this.summaries
++    const merged: TitledSessionSummary[] = source.map((summary) => {
+       // List rows read the generic 'title' projection key (host-computed unit
+       // value; there is no dedicated title frame).
+       const projectionStore = this.projectionStores.get(summary.sessionId)
+@@ -879,5 +908,10 @@ function applyListDelta(
+   const next = established.filter(row => !gone.has(row.sessionId)).map(row => byId.get(row.sessionId) ?? row)
+   const known = new Set(next.map(row => row.sessionId))
+   for (const row of changed) if (!known.has(row.sessionId)) next.push(row)
++  // A delta carries only the changed rows, so it cannot say where a newcomer
++  // belongs among the untouched ones. The Host orders a full response by
++  // updatedAt descending; applying the same order keeps a delta result
++  // identical to a full response instead of parking a new session at the tail.
++  next.sort((left, right) => right.updatedAt - left.updatedAt)
+   return next
+ }
+diff --git a/src/list.ts b/src/list.ts
+index 8de15be..39f5a02 100644
+--- a/src/list.ts
++++ b/src/list.ts
+@@ -195,27 +195,39 @@ export class ApiSessionList {
+     const previous: readonly ListSnapshotRow[] | undefined = stored?.identity.formatVersion === LIST_FORMAT_VERSION
+       ? stored.rows.map(row => ({ ...row, sessionId: SessionId(row.sessionId) }))
+       : undefined
+-    if (stored !== undefined && previous === undefined && cursor !== undefined) await table.delete(cursor)
+-    if (previous !== undefined && cursor !== undefined) await table.delete(cursor)
++    try {
++      if (cursor !== undefined && (previous !== undefined || stored !== undefined)) await table.delete(cursor)
++    } catch {
++      // A snapshot that outlives its cursor is reclaimed by the sweep.
++    }
+     const nextCursor = randomUUID()
+-    await table.put(nextCursor, {
+-      identity: {
+-        formatVersion: LIST_FORMAT_VERSION,
+-        savedAt: Date.now(),
+-      },
+-      rows: visible.map(row => ({
+-        sessionId: String(row.sessionId),
+-        updatedAt: row.updatedAt,
+-        running: row.running,
+-        agentAvailable: row.agentAvailable,
+-        ...(row.formatStatus === undefined ? {} : { formatStatus: row.formatStatus }),
+-        blank: row.blank,
+-        ...(row.parentSessionId === undefined ? {} : { parentSessionId: row.parentSessionId }),
+-        ...(row.origin === undefined ? {} : { origin: row.origin }),
+-        ...(row.cwd === undefined ? {} : { cwd: row.cwd }),
+-      })),
+-      nextCursor,
+-    })
++    // The snapshot is a disposable accelerator: losing it costs a later full
++    // response, never the authoritative list. A storage failure here (full
++    // disk, read-only mount, a quarantined backend) must therefore degrade to
++    // a full response instead of failing the whole read.
++    try {
++      await table.put(nextCursor, {
++        identity: {
++          formatVersion: LIST_FORMAT_VERSION,
++          savedAt: Date.now(),
++        },
++        rows: visible.map(row => ({
++          sessionId: String(row.sessionId),
++          updatedAt: row.updatedAt,
++          running: row.running,
++          agentAvailable: row.agentAvailable,
++          ...(row.formatStatus === undefined ? {} : { formatStatus: row.formatStatus }),
++          blank: row.blank,
++          ...(row.parentSessionId === undefined ? {} : { parentSessionId: row.parentSessionId }),
++          ...(row.origin === undefined ? {} : { origin: row.origin }),
++          ...(row.cwd === undefined ? {} : { cwd: row.cwd }),
++        })),
++        nextCursor,
++      })
++    } catch {
++      // No snapshot means no trustworthy cursor; the caller starts over.
++      return { items: visible, nextCursor, protocolVersion: LIST_FORMAT_VERSION, full: true }
++    }
+     await this.sweep(table)
+     if (previous === undefined) {
+       return { items: visible, nextCursor, protocolVersion: LIST_FORMAT_VERSION, full: true }
