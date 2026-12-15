@@ -28,6 +28,22 @@ fn unquote(val: &str) -> String {
     }
 }
 
+fn ensure_contained(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let canon_root = fs::canonicalize(root).map_err(|e| {
+        format!(
+            "cannot canonicalize spec directory {}: {}",
+            root.display(),
+            e
+        )
+    })?;
+    let canon = fs::canonicalize(path)
+        .map_err(|e| format!("cannot canonicalize {}: {}", path.display(), e))?;
+    if !canon.starts_with(&canon_root) {
+        return Err(format!("path escapes patchset root: {}", path.display()));
+    }
+    Ok(canon)
+}
+
 impl ParsedPatchSpec {
     /// Fail-closed parser for simple line-oriented Patch Spec files.
     /// Supported keys:
@@ -134,6 +150,19 @@ impl ParsedPatchSpec {
         let id = id.ok_or_else(|| format!("{}: missing required key 'id'", spec_path.display()))?;
         let patch_file = patch_file
             .ok_or_else(|| format!("{}: missing required key 'patch_file'", spec_path.display()))?;
+
+        // Containment: declared paths must resolve inside the patchset root
+        // (symlink escapes are rejected, not just lexical `..` escapes). Specs
+        // conventionally live in a `specs/` subdirectory of the patchset.
+        let root_dir = if base_dir.file_name().map(|n| n == "specs").unwrap_or(false) {
+            base_dir.parent().unwrap_or(base_dir)
+        } else {
+            base_dir
+        };
+        let patch_file = ensure_contained(root_dir, &patch_file)?;
+        for pf in &mut protected_files {
+            pf.path = ensure_contained(root_dir, &pf.path)?;
+        }
 
         Ok(Self {
             id,
