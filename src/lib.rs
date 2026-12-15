@@ -1,0 +1,852 @@
+pub mod manifest;
+pub mod spec;
+
+use manifest::{gate0_verify_upstream, Manifest};
+use spec::{prepare_fix_bundle, ParsedPatchSpec};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{self as unix_fs, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateOutcome {
+    Pass,
+    Conflict(String),
+    AlreadyUpStreamedCandidate,
+    WatchedSymbolTouched(Vec<String>),
+    ProtectedFileModified(String),
+    CommandFailed(String),
+    LockBusy(String),
+    CrossDeviceLink(String),
+    ReadinessFailedRolledBack(String),
+    UpstreamPinMismatch(String),
+    UpstreamSignatureInvalid(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct ProtectedFileSpec {
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchedFile {
+    pub file: String,
+    pub symbols: Vec<String>,
+}
+
+pub struct Logger {
+    file: Option<fs::File>,
+}
+
+impl Logger {
+    pub fn new(path: Option<&Path>) -> Result<Self, String> {
+        let file = match path {
+            Some(p) => Some(
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(p)
+                    .map_err(|e| format!("failed to open log file {}: {}", p.display(), e))?,
+            ),
+            None => None,
+        };
+        Ok(Self { file })
+    }
+
+    pub fn log(&mut self, msg: &str) {
+        if let Some(f) = self.file.as_mut() {
+            let _ = writeln!(f, "{}", msg);
+        }
+    }
+}
+
+struct LockGuard {
+    path: PathBuf,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Pure-Rust SHA-256 (FIPS 180-4) with zero external dependencies.
+pub fn sha256_bytes(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0x00);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in h {
+        out.push_str(&format!("{:08x}", word));
+    }
+    out
+}
+
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
+    Ok(sha256_bytes(&bytes))
+}
+
+/// Gate 1: Strict patch check using `git apply --check` default context matching
+/// (no `--3way`, `--ignore-space-change`, or `-C<n>` relaxation).
+pub fn gate1_strict_apply(
+    worktree: &Path,
+    patch_file: &Path,
+    apply_on_pass: bool,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    let abs_patch = fs::canonicalize(patch_file)
+        .map_err(|e| format!("patch not found {}: {}", patch_file.display(), e))?;
+
+    let check = Command::new("git")
+        .current_dir(worktree)
+        .args(["apply", "--check", "--verbose"])
+        .arg(&abs_patch)
+        .output()
+        .map_err(|e| format!("failed to execute git apply --check: {}", e))?;
+
+    if check.status.success() {
+        logger.log(&format!("gate1: PASS strict check {}", abs_patch.display()));
+        if apply_on_pass {
+            let apply = Command::new("git")
+                .current_dir(worktree)
+                .args(["apply"])
+                .arg(&abs_patch)
+                .output()
+                .map_err(|e| format!("failed to execute git apply: {}", e))?;
+            if !apply.status.success() {
+                let err = String::from_utf8_lossy(&apply.stderr).trim().to_string();
+                return Ok(GateOutcome::Conflict(err));
+            }
+            logger.log(&format!("gate1: APPLIED {}", abs_patch.display()));
+        }
+        return Ok(GateOutcome::Pass);
+    }
+
+    let check_err = String::from_utf8_lossy(&check.stderr).trim().to_string();
+    let reverse = Command::new("git")
+        .current_dir(worktree)
+        .args(["apply", "--reverse", "--check"])
+        .arg(&abs_patch)
+        .output()
+        .map_err(|e| format!("failed to execute git apply --reverse --check: {}", e))?;
+
+    if reverse.status.success() {
+        logger.log(&format!(
+            "gate1: ALREADY_UPSTREAMED_CANDIDATE {}",
+            abs_patch.display()
+        ));
+        return Ok(GateOutcome::AlreadyUpStreamedCandidate);
+    }
+
+    logger.log(&format!(
+        "gate1: CONFLICT {} -> {}",
+        abs_patch.display(),
+        check_err
+    ));
+    Ok(GateOutcome::Conflict(check_err))
+}
+
+/// Gate 2: Text-level diff intersection against `watched_symbols`.
+pub fn gate2_watched_symbols(
+    repo: &Path,
+    old_ref: &str,
+    new_ref: &str,
+    watched: &[WatchedFile],
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    let mut touched = Vec::new();
+    let range = format!("{}..{}", old_ref, new_ref);
+
+    for wf in watched {
+        let output = Command::new("git")
+            .current_dir(repo)
+            .args(["diff", "-U0", &range, "--", &wf.file])
+            .output()
+            .map_err(|e| format!("failed to execute git diff: {}", e))?;
+
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!("git diff failed for {}: {}", wf.file, err));
+        }
+
+        let diff_text = String::from_utf8_lossy(&output.stdout);
+        for line in diff_text.lines() {
+            if line.starts_with("+++") || line.starts_with("---") {
+                continue;
+            }
+            if line.starts_with('+') || line.starts_with('-') || line.starts_with("@@") {
+                for sym in &wf.symbols {
+                    if line.contains(sym.as_str()) {
+                        let hit = format!("{}:{}", wf.file, sym);
+                        if !touched.contains(&hit) {
+                            touched.push(hit);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if touched.is_empty() {
+        logger.log("gate2: PASS no watched symbol touched");
+        Ok(GateOutcome::Pass)
+    } else {
+        logger.log(&format!("gate2: WATCHED_SYMBOL_TOUCHED {:?}", touched));
+        Ok(GateOutcome::WatchedSymbolTouched(touched))
+    }
+}
+
+/// Gate 3a: Verify all protected files (contract tests, specs, manifests) match pinned SHA-256.
+pub fn gate3_verify_protected_hashes(
+    specs: &[ProtectedFileSpec],
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    for spec in specs {
+        let actual = sha256_file(&spec.path)?;
+        if actual != spec.sha256 {
+            let msg = format!(
+                "{}: expected {}, actual {}",
+                spec.path.display(),
+                spec.sha256,
+                actual
+            );
+            logger.log(&format!("gate3: PROTECTED_FILE_MODIFIED {}", msg));
+            return Ok(GateOutcome::ProtectedFileModified(msg));
+        }
+    }
+    logger.log("gate3: PASS protected file hashes verified");
+    Ok(GateOutcome::Pass)
+}
+
+/// Gate 3b: Run a build, contract test, or regression command inside sandbox/worktree.
+pub fn gate3_run_command(
+    worktree: &Path,
+    program: &str,
+    args: &[&str],
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    let output = Command::new(program)
+        .current_dir(worktree)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to run {}: {}", program, e))?;
+
+    if output.status.success() {
+        logger.log(&format!("gate3: PASS command {} {:?}", program, args));
+        Ok(GateOutcome::Pass)
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !err.is_empty() { err } else { out };
+        logger.log(&format!("gate3: COMMAND_FAILED {} -> {}", program, detail));
+        Ok(GateOutcome::CommandFailed(detail))
+    }
+}
+
+/// Gate 4: Exclusive lock + same-filesystem check (`st_dev`) + atomic symlink swap (`rename(2)`),
+/// rolling back on readiness check failure.
+pub fn gate4_atomic_promote(
+    current_link: &Path,
+    new_target: &Path,
+    lock_file: &Path,
+    readiness: Option<(&str, &[&str])>,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    let parent = current_link
+        .parent()
+        .ok_or_else(|| format!("invalid symlink path: {}", current_link.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("failed to create parent {}: {}", parent.display(), e))?;
+
+    if let Some(lp) = lock_file.parent() {
+        fs::create_dir_all(lp)
+            .map_err(|e| format!("failed to create lock parent {}: {}", lp.display(), e))?;
+    }
+    let _lock = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(lock_file)
+    {
+        Ok(mut f) => {
+            let _ = writeln!(f, "pid={}", std::process::id());
+            LockGuard {
+                path: lock_file.to_path_buf(),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let msg = format!("lock file already exists: {}", lock_file.display());
+            logger.log(&format!("gate4: LOCK_BUSY {}", msg));
+            return Ok(GateOutcome::LockBusy(msg));
+        }
+        Err(e) => {
+            return Err(format!(
+                "failed to create lock {}: {}",
+                lock_file.display(),
+                e
+            ))
+        }
+    };
+
+    let parent_dev = fs::metadata(parent)
+        .map_err(|e| format!("stat parent failed: {}", e))?
+        .dev();
+    let target_dev = fs::metadata(new_target)
+        .map_err(|e| format!("stat target {} failed: {}", new_target.display(), e))?
+        .dev();
+    if parent_dev != target_dev {
+        let msg = format!(
+            "parent dev {} != target dev {} ({})",
+            parent_dev,
+            target_dev,
+            new_target.display()
+        );
+        logger.log(&format!("gate4: CROSS_DEVICE_LINK {}", msg));
+        return Ok(GateOutcome::CrossDeviceLink(msg));
+    }
+
+    let prev_target = fs::read_link(current_link).ok();
+    let tmp_link = parent.join(format!(
+        ".{}.tmp.{}",
+        current_link
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("current"),
+        std::process::id()
+    ));
+
+    let _ = fs::remove_file(&tmp_link);
+    unix_fs::symlink(new_target, &tmp_link)
+        .map_err(|e| format!("failed to create tmp symlink: {}", e))?;
+    fs::rename(&tmp_link, current_link).map_err(|e| format!("atomic rename failed: {}", e))?;
+    logger.log(&format!(
+        "gate4: SWITCHED {} -> {}",
+        current_link.display(),
+        new_target.display()
+    ));
+
+    if let Some((prog, args)) = readiness {
+        let hc = Command::new(prog).args(args).output();
+        let ok = hc.as_ref().map(|o| o.status.success()).unwrap_or(false);
+        if !ok {
+            let reason = match hc {
+                Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                Err(e) => e.to_string(),
+            };
+            if let Some(prev) = prev_target {
+                let rb_tmp = parent.join(format!(".rollback.tmp.{}", std::process::id()));
+                let _ = fs::remove_file(&rb_tmp);
+                unix_fs::symlink(&prev, &rb_tmp)
+                    .map_err(|e| format!("rollback symlink failed: {}", e))?;
+                fs::rename(&rb_tmp, current_link)
+                    .map_err(|e| format!("rollback rename failed: {}", e))?;
+                logger.log(&format!("gate4: ROLLED_BACK -> {}", prev.display()));
+            }
+            return Ok(GateOutcome::ReadinessFailedRolledBack(reason));
+        }
+    }
+
+    logger.log("gate4: PASS atomic promote");
+    Ok(GateOutcome::Pass)
+}
+
+/// Orchestrate Gate 0 (optional manifest pin/sig) -> Gate 3a (protected hashes)
+/// -> Gate 1 (strict apply) -> Gate 2 (watched symbols).
+pub fn run_spec_check(
+    repo: &Path,
+    old_ref: &str,
+    new_ref: &str,
+    spec: &ParsedPatchSpec,
+    manifest_opt: Option<&Manifest>,
+    diagnostic_out: Option<&Path>,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    if let Some(mf) = manifest_opt {
+        let g0 = gate0_verify_upstream(mf, repo, logger)?;
+        if g0 != GateOutcome::Pass {
+            if let Some(out) = diagnostic_out {
+                prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g0), out)?;
+            }
+            return Ok(g0);
+        }
+    }
+
+    let g3 = gate3_verify_protected_hashes(&spec.protected_files, logger)?;
+    if g3 != GateOutcome::Pass {
+        if let Some(out) = diagnostic_out {
+            prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g3), out)?;
+        }
+        return Ok(g3);
+    }
+
+    let g1 = gate1_strict_apply(repo, &spec.patch_file, false, logger)?;
+    if g1 != GateOutcome::Pass {
+        if let Some(out) = diagnostic_out {
+            prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g1), out)?;
+        }
+        return Ok(g1);
+    }
+
+    let g2 = gate2_watched_symbols(repo, old_ref, new_ref, &spec.watched_files, logger)?;
+    if g2 != GateOutcome::Pass {
+        if let Some(out) = diagnostic_out {
+            prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g2), out)?;
+        }
+        return Ok(g2);
+    }
+
+    Ok(GateOutcome::Pass)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_tmp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("patch-gate-test-{}-{}", name, nanos));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn init_sample_repo(dir: &Path) -> (String, PathBuf) {
+        run_git(dir, &["init", "-q"]);
+        run_git(dir, &["config", "user.name", "Test"]);
+        run_git(dir, &["config", "user.email", "test@example.invalid"]);
+        fs::write(
+            dir.join("client.rs"),
+            "pub const DEFAULT_TIMEOUT_MS: u64 = 5000;\npub fn connect() -> u64 { DEFAULT_TIMEOUT_MS }\n",
+        )
+        .unwrap();
+        run_git(dir, &["add", "client.rs"]);
+        run_git(dir, &["commit", "-q", "-m", "v1"]);
+        let v1 = run_git(dir, &["rev-parse", "HEAD"]);
+
+        fs::write(
+            dir.join("client.rs"),
+            "pub const DEFAULT_TIMEOUT_MS: u64 = 30000;\npub fn connect() -> u64 { DEFAULT_TIMEOUT_MS }\n",
+        )
+        .unwrap();
+        let diff = run_git(dir, &["diff"]);
+        let patch_path = dir.join("0001-timeout.patch");
+        fs::write(&patch_path, format!("{}\n", diff)).unwrap();
+        run_git(dir, &["checkout", "--", "client.rs"]);
+        (v1, patch_path)
+    }
+
+    #[test]
+    fn test_sha256_known_vector() {
+        assert_eq!(
+            sha256_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn test_gate0_manifest_pin_and_signature_verification() {
+        let dir = unique_tmp_dir("gate0");
+        let (v1, _patch) = init_sample_repo(&dir);
+        let mut logger = Logger::new(None).unwrap();
+
+        // 1. Mutable tag / short SHA must be rejected fail-closed by parser
+        let bad_mf = dir.join("bad.toml");
+        fs::write(
+            &bad_mf,
+            "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"git\"\npinned_commit = \"v1.2.3\"\nverify_signature = false\n",
+        )
+        .unwrap();
+        assert!(Manifest::load(&bad_mf).is_err());
+
+        // 2. Omitted verify_signature must be rejected fail-closed
+        let missing_sig = dir.join("missing-sig.toml");
+        fs::write(
+            &missing_sig,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"git\"\npinned_commit = \"{}\"\n",
+                v1
+            ),
+        )
+        .unwrap();
+        assert!(Manifest::load(&missing_sig).is_err());
+
+        // 3. Valid pinned_commit with verify_signature = false -> PASS
+        let valid_mf = dir.join("manifest.toml");
+        fs::write(
+            &valid_mf,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"git\"\npinned_commit = \"{}\"\nverify_signature = false\n",
+                v1
+            ),
+        )
+        .unwrap();
+        let mf = Manifest::load(&valid_mf).unwrap();
+        assert_eq!(
+            gate0_verify_upstream(&mf, &dir, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
+
+        // 4. Unsigned commit with verify_signature = true -> UpstreamSignatureInvalid
+        let strict_sig_mf = dir.join("strict-sig.toml");
+        fs::write(
+            &strict_sig_mf,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"git\"\npinned_commit = \"{}\"\nverify_signature = true\n",
+                v1
+            ),
+        )
+        .unwrap();
+        let mf_sig = Manifest::load(&strict_sig_mf).unwrap();
+        assert!(matches!(
+            gate0_verify_upstream(&mf_sig, &dir, &mut logger).unwrap(),
+            GateOutcome::UpstreamSignatureInvalid(_)
+        ));
+
+        // 5. Commit moves (tag drift / unexpected commit) -> UpstreamPinMismatch
+        fs::write(dir.join("EXTRA.md"), "moved\n").unwrap();
+        run_git(&dir, &["add", "EXTRA.md"]);
+        run_git(&dir, &["commit", "-q", "-m", "v2 moved"]);
+        assert!(matches!(
+            gate0_verify_upstream(&mf, &dir, &mut logger).unwrap(),
+            GateOutcome::UpstreamPinMismatch(_)
+        ));
+
+        // 6. Tarball SHA-256 verification (Pass & Mismatch)
+        let tar = dir.join("upstream.tar.gz");
+        fs::write(&tar, b"fake-tarball-payload").unwrap();
+        let tar_sha = sha256_file(&tar).unwrap();
+        let tar_mf_path = dir.join("tar.toml");
+        fs::write(
+            &tar_mf_path,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo-tar\"\nkind = \"tarball\"\npinned_sha256 = \"{}\"\nverify_signature = false\n",
+                tar_sha
+            ),
+        )
+        .unwrap();
+        let tar_mf = Manifest::load(&tar_mf_path).unwrap();
+        assert_eq!(
+            gate0_verify_upstream(&tar_mf, &tar, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
+        fs::write(&tar, b"tampered-tarball-payload").unwrap();
+        assert!(matches!(
+            gate0_verify_upstream(&tar_mf, &tar, &mut logger).unwrap(),
+            GateOutcome::UpstreamPinMismatch(_)
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_gate1_pass_conflict_and_already_upstreamed_candidate() {
+        let dir = unique_tmp_dir("gate1");
+        let (_v1, patch) = init_sample_repo(&dir);
+        let mut logger = Logger::new(None).unwrap();
+
+        assert_eq!(
+            gate1_strict_apply(&dir, &patch, false, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
+
+        fs::write(
+            dir.join("client.rs"),
+            "pub const DEFAULT_TIMEOUT_MS: u64 = 30000;\npub fn connect() -> u64 { DEFAULT_TIMEOUT_MS }\n",
+        )
+        .unwrap();
+        run_git(&dir, &["commit", "-aq", "-m", "v2 upstreamed"]);
+        assert_eq!(
+            gate1_strict_apply(&dir, &patch, false, &mut logger).unwrap(),
+            GateOutcome::AlreadyUpStreamedCandidate
+        );
+
+        fs::write(
+            dir.join("client.rs"),
+            "pub const DEFAULT_TIMEOUT_MS: u64 = 10000;\npub fn connect() -> u64 { DEFAULT_TIMEOUT_MS }\n",
+        )
+        .unwrap();
+        run_git(&dir, &["commit", "-aq", "-m", "v3 diverged"]);
+        assert!(matches!(
+            gate1_strict_apply(&dir, &patch, false, &mut logger).unwrap(),
+            GateOutcome::Conflict(_)
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_gate2_watched_symbol_touched() {
+        let dir = unique_tmp_dir("gate2");
+        let (v1, _patch) = init_sample_repo(&dir);
+        let mut logger = Logger::new(None).unwrap();
+
+        fs::write(dir.join("README.md"), "# docs\n").unwrap();
+        run_git(&dir, &["add", "README.md"]);
+        run_git(&dir, &["commit", "-q", "-m", "docs"]);
+        let v2 = run_git(&dir, &["rev-parse", "HEAD"]);
+
+        let watched = vec![WatchedFile {
+            file: "client.rs".to_string(),
+            symbols: vec!["DEFAULT_TIMEOUT_MS".to_string()],
+        }];
+        assert_eq!(
+            gate2_watched_symbols(&dir, &v1, &v2, &watched, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
+
+        fs::write(
+            dir.join("client.rs"),
+            "pub const DEFAULT_TIMEOUT_MS: u64 = 8000;\npub fn connect() -> u64 { DEFAULT_TIMEOUT_MS }\n",
+        )
+        .unwrap();
+        run_git(&dir, &["commit", "-aq", "-m", "change timeout"]);
+        let v3 = run_git(&dir, &["rev-parse", "HEAD"]);
+
+        assert_eq!(
+            gate2_watched_symbols(&dir, &v1, &v3, &watched, &mut logger).unwrap(),
+            GateOutcome::WatchedSymbolTouched(vec!["client.rs:DEFAULT_TIMEOUT_MS".to_string()])
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_gate3_protected_file_tamper_detection() {
+        let dir = unique_tmp_dir("gate3");
+        let test_file = dir.join("contract_test.sh");
+        fs::write(&test_file, "#!/bin/sh\nexit 0\n").unwrap();
+        let expected_hash = sha256_file(&test_file).unwrap();
+        let mut logger = Logger::new(None).unwrap();
+
+        let specs = vec![ProtectedFileSpec {
+            path: test_file.clone(),
+            sha256: expected_hash,
+        }];
+        assert_eq!(
+            gate3_verify_protected_hashes(&specs, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
+
+        fs::write(&test_file, "#!/bin/sh\n# weakened\nexit 0\n").unwrap();
+        assert!(matches!(
+            gate3_verify_protected_hashes(&specs, &mut logger).unwrap(),
+            GateOutcome::ProtectedFileModified(_)
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_gate4_atomic_promote_lock_and_rollback() {
+        let dir = unique_tmp_dir("gate4");
+        let rel_v1 = dir.join("releases/v1");
+        let rel_v2 = dir.join("releases/v2");
+        let rel_v3 = dir.join("releases/v3-bad");
+        fs::create_dir_all(&rel_v1).unwrap();
+        fs::create_dir_all(&rel_v2).unwrap();
+        fs::create_dir_all(&rel_v3).unwrap();
+
+        let current = dir.join("current");
+        let lock = dir.join(".promote.lock");
+        let mut logger = Logger::new(None).unwrap();
+
+        assert_eq!(
+            gate4_atomic_promote(&current, &rel_v1, &lock, Some(("true", &[])), &mut logger)
+                .unwrap(),
+            GateOutcome::Pass
+        );
+        assert_eq!(fs::read_link(&current).unwrap(), rel_v1);
+        assert!(!lock.exists());
+
+        fs::write(&lock, "pid=999999\n").unwrap();
+        assert!(matches!(
+            gate4_atomic_promote(&current, &rel_v2, &lock, Some(("true", &[])), &mut logger)
+                .unwrap(),
+            GateOutcome::LockBusy(_)
+        ));
+        fs::remove_file(&lock).unwrap();
+
+        assert_eq!(
+            gate4_atomic_promote(&current, &rel_v2, &lock, Some(("true", &[])), &mut logger)
+                .unwrap(),
+            GateOutcome::Pass
+        );
+        assert_eq!(fs::read_link(&current).unwrap(), rel_v2);
+
+        assert!(matches!(
+            gate4_atomic_promote(&current, &rel_v3, &lock, Some(("false", &[])), &mut logger)
+                .unwrap(),
+            GateOutcome::ReadinessFailedRolledBack(_)
+        ));
+        assert_eq!(fs::read_link(&current).unwrap(), rel_v2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_spec_parser_fail_closed_and_e2e_prepare_fix() {
+        let dir = unique_tmp_dir("spec-e2e");
+        let (v1, _patch) = init_sample_repo(&dir);
+        let contract = dir.join("0001_timeout_test.sh");
+        fs::write(&contract, "#!/bin/sh\nexit 0\n").unwrap();
+        let c_hash = sha256_file(&contract).unwrap();
+
+        let bad_spec = dir.join("bad.spec");
+        fs::write(
+            &bad_spec,
+            "id = \"x\"\npatch_file = \"0001-timeout.patch\"\nunknown_key = \"1\"\n",
+        )
+        .unwrap();
+        assert!(ParsedPatchSpec::load(&bad_spec).is_err());
+
+        let spec_path = dir.join("0001.spec");
+        fs::write(
+            &spec_path,
+            format!(
+                "id = \"0001-timeout\"\n\
+                 patch_file = \"0001-timeout.patch\"\n\
+                 why = \"Extend timeout to 30s\"\n\
+                 invariant = \"DEFAULT_TIMEOUT_MS == 30000\"\n\
+                 watch = \"client.rs:DEFAULT_TIMEOUT_MS\"\n\
+                 contract_test = \"0001_timeout_test.sh:{}\"\n\
+                 retire_when = \"Upstream adds config override\"\n",
+                c_hash
+            ),
+        )
+        .unwrap();
+        let spec = ParsedPatchSpec::load(&spec_path).unwrap();
+        let mut logger = Logger::new(None).unwrap();
+
+        fs::write(dir.join("NOTES.md"), "release notes\n").unwrap();
+        run_git(&dir, &["add", "NOTES.md"]);
+        run_git(&dir, &["commit", "-q", "-m", "v2 unrelated"]);
+        let v2 = run_git(&dir, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            run_spec_check(&dir, &v1, &v2, &spec, None, None, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
+
+        fs::write(
+            dir.join("client.rs"),
+            "pub const DEFAULT_TIMEOUT_MS: u64 = 12000;\npub fn connect() -> u64 { DEFAULT_TIMEOUT_MS }\n",
+        )
+        .unwrap();
+        run_git(
+            &dir,
+            &["commit", "-aq", "-m", "v3 upstream changed timeout"],
+        );
+        let v3 = run_git(&dir, &["rev-parse", "HEAD"]);
+
+        let diag = dir.join("out/diag.md");
+        let outcome =
+            run_spec_check(&dir, &v1, &v3, &spec, None, Some(&diag), &mut logger).unwrap();
+        assert!(matches!(outcome, GateOutcome::Conflict(_)));
+
+        let bundle = fs::read_to_string(&diag).unwrap();
+        assert!(bundle.contains("0001-timeout"));
+        assert!(bundle.contains("Extend timeout to 30s"));
+        assert!(bundle.contains("Do NOT modify protected files"));
+        assert!(bundle.contains("v3 upstream changed timeout"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

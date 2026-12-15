@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-and-patchsets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Unit & E2E tests
+        run: cargo test --verbose
+
+      - name: Verify bundled patchset contract hashes
+        run: |
+          cargo build --quiet
+          for spec in patchsets/*/specs/*.spec; do
+            spec_dir="$(dirname "$spec")"
+            while IFS= read -r line; do
+              case "$line" in
+                contract_test\ =*|protected_file\ =*)
+                  val="${line#*=}"
+                  val="$(echo "$val" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+                  rel_path="${val%:*}"
+                  sha="${val##*:}"
+                  ./target/debug/patch-gate gate3-hash "${spec_dir}/${rel_path}" "$sha"
+                  ;;
+              esac
+            done < "$spec"
+          done

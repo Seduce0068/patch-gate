@@ -1,0 +1,59 @@
+# patch-gate
+
+上流ソースのアップデートによるローカルパッチのサイレントリセットを防ぎ、**Gate 0〜4（上流完全性・厳格適用・監視シンボル接触・保護ファイル改ざん防止・Atomic 昇格＆ロールバック）** を Fail-Closed で検証する依存クレートゼロの Rust 製 CLI です。
+
+## 特徴
+
+- **外部クレート依存ゼロ（純 Rust `std` のみ、`unsafe_code = "forbid"`）**：FIPS 180-4 SHA-256 を内蔵し、サプライチェーンリスクとビルド時間を最小化します。
+- **Fail-Closed 判定**：未知キー、可変タグ（40 文字 SHA 以外）、保護ファイル改ざん、排他ロック競合、異ファイルシステム間の `rename(2)` をすべて明示的な終了コードで停止します。
+- **失敗時診断バンドル（`prepare-fix`）**：Gate 0〜3 の失敗時に `--3way` 診断（昇格には不使用）・上流差分履歴（32 KiB 上限）・`why` / `invariants`・改ざん禁止ガードレールを 1 つの Markdown へ出力します。
+
+## 終了コード一覧
+
+| 終了コード | 判定 | 意味 |
+| :---: | :--- | :--- |
+| `0` | `PASS` | 検証通過 |
+| `2` | `ERROR` / `SPEC_ERROR` / `MANIFEST_ERROR` | 引数・ファイル・スキーマ不正 |
+| `10` | `CONFLICT` | `git apply --check`（緩和オプションなし）失敗 |
+| `11` | `ALREADY_UPSTREAMED_CANDIDATE` | `--reverse --check` 通過（廃止候補・人間確認必須） |
+| `12` | `WATCHED_SYMBOL_TOUCHED` | `git diff` が `watched_symbols` に接触 |
+| `13` | `PROTECTED_FILE_MODIFIED` | 契約テスト・保護対象ファイルの SHA-256 不一致 |
+| `14` | `COMMAND_FAILED` | ビルド・テストコマンド失敗 |
+| `15` | `READINESS_FAILED_ROLLED_BACK` | 切替後 readiness 失敗（旧世代へ自動ロールバック済） |
+| `16` | `LOCK_BUSY` | 排他ロックファイル既存（同時昇格を防止） |
+| `17` | `CROSS_DEVICE_LINK` | 親ディレクトリと切替先が異なるファイルシステム（`st_dev` 不一致） |
+| `18` | `UPSTREAM_PIN_MISMATCH` | `pinned_commit` または `pinned_sha256` と不一致 |
+| `19` | `UPSTREAM_SIGNATURE_INVALID` | `verify_signature = true` 時に `git verify-commit HEAD` 失敗 |
+
+## サブコマンド
+
+```bash
+# ファイルの SHA-256 を計算
+patch-gate hash-file <path>
+
+# Gate 0: manifest.toml の pinned_commit / 署名 / pinned_sha256 を検証
+patch-gate gate0 <manifest_file> <repo_or_archive_path> [--log-file <path>]
+
+# Gate 0 (任意) -> Gate 3a -> Gate 1 -> Gate 2 を一括検証（失敗時は診断バンドル出力可）
+patch-gate check <repo> <old_ref> <new_ref> <spec_file> \
+  [--manifest <manifest_file>] [--diag-out <md_path>] [--log-file <path>]
+
+# Gate 1〜4 の個別実行
+patch-gate gate1 <worktree> <patch_file> [--apply] [--log-file <path>]
+patch-gate gate2 <repo> <old_ref> <new_ref> <file:sym1,sym2> [--log-file <path>]
+patch-gate gate3-hash <protected_file> <expected_sha256> [--log-file <path>]
+patch-gate gate4 <current_link> <new_target> <lock_file> [--log-file <path>]
+```
+
+## 同梱 Patchset（DSH 用）
+
+- `patchsets/dsh-client-remote-connection/`：CSP `worker-src 'self' blob:` 追加＋`SameSite=Lax` パッチ・Spec・Node.js 契約テスト
+- `patchsets/dsh-api-session-controller/`：displayhint キャッシュ・`applyListDelta` 降順維持・`listDelta` フォールバック用 Spec・Node.js 契約テスト（`src/` 3 ファイル差分を適用して再ビルドする運用）
+
+## 開発・検証
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```

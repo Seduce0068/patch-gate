@@ -1,0 +1,249 @@
+use patch_gate::manifest::{gate0_verify_upstream, Manifest};
+use patch_gate::spec::{prepare_fix_bundle, ParsedPatchSpec};
+use patch_gate::{
+    gate1_strict_apply, gate2_watched_symbols, gate3_verify_protected_hashes, gate4_atomic_promote,
+    run_spec_check, sha256_file, GateOutcome, Logger, ProtectedFileSpec, WatchedFile,
+};
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn usage() {
+    eprintln!(
+        "Usage:
+  patch-gate hash-file <path>
+  patch-gate gate0 <manifest_file> <repo_or_archive_path> [--log-file <path>]
+  patch-gate check <repo> <old_ref> <new_ref> <spec_file> [--manifest <manifest_file>] [--diag-out <md_path>] [--log-file <path>]
+  patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
+  patch-gate gate1 <worktree> <patch_file> [--apply] [--log-file <path>]
+  patch-gate gate2 <repo> <old_ref> <new_ref> <file:sym1,sym2> [--log-file <path>]
+  patch-gate gate3-hash <protected_file> <expected_sha256> [--log-file <path>]
+  patch-gate gate4 <current_link> <new_target> <lock_file> [--log-file <path>]"
+    );
+}
+
+fn extract_opt(args: &mut Vec<String>, flag: &str) -> Option<PathBuf> {
+    if let Some(pos) = args.iter().position(|a| a == flag) {
+        if pos + 1 < args.len() {
+            let p = PathBuf::from(args.remove(pos + 1));
+            args.remove(pos);
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn report(outcome: GateOutcome) -> ExitCode {
+    match outcome {
+        GateOutcome::Pass => {
+            println!("PASS");
+            ExitCode::SUCCESS
+        }
+        GateOutcome::Conflict(msg) => {
+            eprintln!("CONFLICT: {}", msg);
+            ExitCode::from(10)
+        }
+        GateOutcome::AlreadyUpStreamedCandidate => {
+            eprintln!("ALREADY_UPSTREAMED_CANDIDATE");
+            ExitCode::from(11)
+        }
+        GateOutcome::WatchedSymbolTouched(syms) => {
+            eprintln!("WATCHED_SYMBOL_TOUCHED: {}", syms.join(", "));
+            ExitCode::from(12)
+        }
+        GateOutcome::ProtectedFileModified(msg) => {
+            eprintln!("PROTECTED_FILE_MODIFIED: {}", msg);
+            ExitCode::from(13)
+        }
+        GateOutcome::CommandFailed(msg) => {
+            eprintln!("COMMAND_FAILED: {}", msg);
+            ExitCode::from(14)
+        }
+        GateOutcome::ReadinessFailedRolledBack(msg) => {
+            eprintln!("READINESS_FAILED_ROLLED_BACK: {}", msg);
+            ExitCode::from(15)
+        }
+        GateOutcome::LockBusy(msg) => {
+            eprintln!("LOCK_BUSY: {}", msg);
+            ExitCode::from(16)
+        }
+        GateOutcome::CrossDeviceLink(msg) => {
+            eprintln!("CROSS_DEVICE_LINK: {}", msg);
+            ExitCode::from(17)
+        }
+        GateOutcome::UpstreamPinMismatch(msg) => {
+            eprintln!("UPSTREAM_PIN_MISMATCH: {}", msg);
+            ExitCode::from(18)
+        }
+        GateOutcome::UpstreamSignatureInvalid(msg) => {
+            eprintln!("UPSTREAM_SIGNATURE_INVALID: {}", msg);
+            ExitCode::from(19)
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    let log_file = extract_opt(&mut args, "--log-file");
+    let diag_out = extract_opt(&mut args, "--diag-out");
+    let manifest_opt = extract_opt(&mut args, "--manifest");
+    let mut logger = match Logger::new(log_file.as_deref()) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("ERROR: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+
+    if args.is_empty() {
+        usage();
+        return ExitCode::from(2);
+    }
+
+    match args[0].as_str() {
+        "hash-file" if args.len() == 2 => match sha256_file(Path::new(&args[1])) {
+            Ok(h) => {
+                println!("{}", h);
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("ERROR: {}", e);
+                ExitCode::from(2)
+            }
+        },
+        "gate0" if args.len() == 3 => match Manifest::load(Path::new(&args[1])) {
+            Ok(mf) => match gate0_verify_upstream(&mf, Path::new(&args[2]), &mut logger) {
+                Ok(out) => report(out),
+                Err(e) => {
+                    eprintln!("ERROR: {}", e);
+                    ExitCode::from(2)
+                }
+            },
+            Err(e) => {
+                eprintln!("MANIFEST_ERROR: {}", e);
+                ExitCode::from(2)
+            }
+        },
+        "check" if args.len() == 5 => {
+            let loaded_manifest = match manifest_opt {
+                Some(ref mp) => match Manifest::load(mp) {
+                    Ok(m) => Some(m),
+                    Err(e) => {
+                        eprintln!("MANIFEST_ERROR: {}", e);
+                        return ExitCode::from(2);
+                    }
+                },
+                None => None,
+            };
+            match ParsedPatchSpec::load(Path::new(&args[4])) {
+                Ok(spec) => match run_spec_check(
+                    Path::new(&args[1]),
+                    &args[2],
+                    &args[3],
+                    &spec,
+                    loaded_manifest.as_ref(),
+                    diag_out.as_deref(),
+                    &mut logger,
+                ) {
+                    Ok(out) => report(out),
+                    Err(e) => {
+                        eprintln!("ERROR: {}", e);
+                        ExitCode::from(2)
+                    }
+                },
+                Err(e) => {
+                    eprintln!("SPEC_ERROR: {}", e);
+                    ExitCode::from(2)
+                }
+            }
+        }
+        "prepare-fix" if args.len() == 7 => match ParsedPatchSpec::load(Path::new(&args[4])) {
+            Ok(spec) => match prepare_fix_bundle(
+                Path::new(&args[1]),
+                &args[2],
+                &args[3],
+                &spec,
+                &args[5],
+                Path::new(&args[6]),
+            ) {
+                Ok(()) => {
+                    println!("WROTE {}", args[6]);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("ERROR: {}", e);
+                    ExitCode::from(2)
+                }
+            },
+            Err(e) => {
+                eprintln!("SPEC_ERROR: {}", e);
+                ExitCode::from(2)
+            }
+        },
+        "gate1" if args.len() >= 3 => {
+            let apply = args.iter().any(|a| a == "--apply");
+            match gate1_strict_apply(Path::new(&args[1]), Path::new(&args[2]), apply, &mut logger) {
+                Ok(out) => report(out),
+                Err(e) => {
+                    eprintln!("ERROR: {}", e);
+                    ExitCode::from(2)
+                }
+            }
+        }
+        "gate2" if args.len() == 5 => {
+            let mut parts = args[4].splitn(2, ':');
+            let file = parts.next().unwrap_or_default().to_string();
+            let symbols: Vec<String> = parts
+                .next()
+                .unwrap_or_default()
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+            let watched = vec![WatchedFile { file, symbols }];
+            match gate2_watched_symbols(
+                Path::new(&args[1]),
+                &args[2],
+                &args[3],
+                &watched,
+                &mut logger,
+            ) {
+                Ok(out) => report(out),
+                Err(e) => {
+                    eprintln!("ERROR: {}", e);
+                    ExitCode::from(2)
+                }
+            }
+        }
+        "gate3-hash" if args.len() == 3 => {
+            let specs = vec![ProtectedFileSpec {
+                path: PathBuf::from(&args[1]),
+                sha256: args[2].clone(),
+            }];
+            match gate3_verify_protected_hashes(&specs, &mut logger) {
+                Ok(out) => report(out),
+                Err(e) => {
+                    eprintln!("ERROR: {}", e);
+                    ExitCode::from(2)
+                }
+            }
+        }
+        "gate4" if args.len() == 4 => match gate4_atomic_promote(
+            Path::new(&args[1]),
+            Path::new(&args[2]),
+            Path::new(&args[3]),
+            None,
+            &mut logger,
+        ) {
+            Ok(out) => report(out),
+            Err(e) => {
+                eprintln!("ERROR: {}", e);
+                ExitCode::from(2)
+            }
+        },
+        _ => {
+            usage();
+            ExitCode::from(2)
+        }
+    }
+}
