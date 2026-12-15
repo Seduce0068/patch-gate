@@ -25,6 +25,7 @@ pub struct Manifest {
     pub spec_file: Option<PathBuf>,
     pub test_runner: Option<String>,
     pub apply_patch: bool,
+    pub build_cmd: Option<Vec<String>>,
 }
 
 fn unquote(val: &str) -> String {
@@ -84,6 +85,7 @@ impl Manifest {
         let mut spec_file: Option<PathBuf> = None;
         let mut test_runner: Option<String> = None;
         let mut apply_patch: bool = true;
+        let mut build_cmd: Option<Vec<String>> = None;
 
         for (idx, raw_line) in content.lines().enumerate() {
             let line = raw_line.trim();
@@ -227,6 +229,27 @@ impl Manifest {
                         }
                     };
                 }
+                "build_cmd" => {
+                    let parts: Vec<String> =
+                        val.split_whitespace().map(|s| s.to_string()).collect();
+                    if parts.is_empty() {
+                        return Err(format!(
+                            "{}:{}: build_cmd must not be empty",
+                            path.display(),
+                            idx + 1
+                        ));
+                    }
+                    let mut expanded = parts;
+                    if let Some(first) = expanded.first_mut() {
+                        if first.starts_with("~/")
+                            || first.starts_with("$HOME/")
+                            || first.starts_with("${HOME}/")
+                        {
+                            *first = expand_path(base_dir, first).display().to_string();
+                        }
+                    }
+                    build_cmd = Some(expanded);
+                }
                 "repo" => {}
                 other => {
                     return Err(format!(
@@ -297,6 +320,7 @@ impl Manifest {
             spec_file,
             test_runner,
             apply_patch,
+            build_cmd,
         })
     }
 

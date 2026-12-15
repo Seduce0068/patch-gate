@@ -1,0 +1,12 @@
+schema_version = 1
+
+[upstream]
+name = "@deepseek-ai/dsh-api-session-controller"
+kind = "npm_dir"
+verify_signature = false
+target_dir = "$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh-api-session-controller"
+target_dir_fallback = "$HOME/.npm-global/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller"
+spec_file = "specs/0001-displayhint-and-delta-resilience.spec"
+build_cmd = "$HOME/.npm-global/bin/tsdown"
+test_runner = "node"
+apply_patch = true

@@ -506,12 +506,42 @@ pub fn run_npm_dir_manifest_check(
     }
 
     let g1 = gate1_strict_apply(&target_dir, &spec.patch_file, manifest.apply_patch, logger)?;
-    match g1 {
-        GateOutcome::Pass => {}
+    let newly_applied = match g1 {
+        GateOutcome::Pass => true,
         GateOutcome::AlreadyUpStreamedCandidate if manifest.apply_patch => {
             logger.log("gate1: patch already present in npm_dir; verifying contract tests");
+            false
         }
         other => return Ok(other),
+    };
+
+    if newly_applied && manifest.apply_patch {
+        if let Some(ref cmd_parts) = manifest.build_cmd {
+            logger.log(&format!(
+                "gate1: running build_cmd `{}` in {}",
+                cmd_parts.join(" "),
+                target_dir.display()
+            ));
+            let out = Command::new(&cmd_parts[0])
+                .args(&cmd_parts[1..])
+                .current_dir(&target_dir)
+                .output()
+                .map_err(|e| format!("failed to run build_cmd '{}': {}", cmd_parts[0], e))?;
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let detail = if !stderr.is_empty() { stderr } else { stdout };
+                let msg = format!(
+                    "build_cmd `{}` failed (exit={:?}): {}",
+                    cmd_parts.join(" "),
+                    out.status.code(),
+                    detail
+                );
+                logger.log(&format!("gate1: COMMAND_FAILED {}", msg));
+                return Ok(GateOutcome::CommandFailed(msg));
+            }
+            logger.log("gate1: PASS build_cmd");
+        }
     }
 
     let runner = manifest.test_runner.as_deref().unwrap_or("node");
@@ -1011,6 +1041,90 @@ mod tests {
             run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
             GateOutcome::Conflict(_)
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_npm_dir_manifest_build_cmd_runs_on_fresh_apply() {
+        let dir = unique_tmp_dir("npm-build");
+        let pkg_dir = dir.join("pkg");
+        let ps_dir = dir.join("patchset");
+        fs::create_dir_all(pkg_dir.join("src")).unwrap();
+        fs::create_dir_all(pkg_dir.join("lib")).unwrap();
+        fs::create_dir_all(ps_dir.join("patches")).unwrap();
+        fs::create_dir_all(ps_dir.join("specs")).unwrap();
+        fs::create_dir_all(ps_dir.join("tests")).unwrap();
+
+        fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+        fs::write(pkg_dir.join("src/index.ts"), "export const v = 1;\n").unwrap();
+        fs::write(pkg_dir.join("lib/client.js"), "exports.v = 1;\n").unwrap();
+        fs::write(
+            ps_dir.join("patches/0001-v2.patch"),
+            "--- a/src/index.ts\n+++ b/src/index.ts\n@@ -1 +1 @@\n-export const v = 1;\n+export const v = 2;\n",
+        )
+        .unwrap();
+
+        let test_script = ps_dir.join("tests/check.sh");
+        fs::write(
+            &test_script,
+            "#!/bin/sh\ngrep -q 'exports.v = 2' \"$1/lib/client.js\"\n",
+        )
+        .unwrap();
+        let test_sha = sha256_file(&test_script).unwrap();
+
+        fs::write(
+            ps_dir.join("specs/0001-v2.spec"),
+            format!(
+                "id = \"0001-v2\"\npatch_file = \"../patches/0001-v2.patch\"\nwhy = \"Bump v to 2\"\ncontract_test = \"../tests/check.sh:{}\"\n",
+                test_sha
+            ),
+        )
+        .unwrap();
+
+        let mf_path = ps_dir.join("manifest.toml");
+        fs::write(
+            &mf_path,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001-v2.spec\"\nbuild_cmd = \"sh -c cp\\ src/index.ts\\ lib/client.js\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                pkg_dir.display()
+            ),
+        )
+        .unwrap();
+
+        // Use a valid whitespace-separated build_cmd without escaped spaces
+        fs::write(
+            &mf_path,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001-v2.spec\"\nbuild_cmd = \"sh -c echo\\ exports.v=2>lib/client.js\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                pkg_dir.display()
+            ),
+        )
+        .unwrap();
+
+        // Actually write a tiny build script in ps_dir to avoid shell quoting issues
+        let build_sh = ps_dir.join("build.sh");
+        fs::write(
+            &build_sh,
+            "#!/bin/sh\necho 'exports.v = 2;' > lib/client.js\n",
+        )
+        .unwrap();
+        fs::write(
+            &mf_path,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001-v2.spec\"\nbuild_cmd = \"sh {}\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                pkg_dir.display(),
+                build_sh.display()
+            ),
+        )
+        .unwrap();
+
+        let mf = Manifest::load(&mf_path).unwrap();
+        let mut logger = Logger::new(None).unwrap();
+        assert_eq!(
+            run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
