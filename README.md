@@ -1,6 +1,6 @@
 # patch-gate
 
-上流ソースのアップデートによるローカルパッチのサイレントリセットを防ぎ、**Gate 0〜4（上流完全性・厳格適用・監視シンボル接触・保護ファイル改ざん防止・Atomic 昇格＆ロールバック）** を Fail-Closed で検証する依存クレートゼロの Rust 製 CLI です。
+上流ソースのアップデートによるローカルパッチのサイレントリセットを防ぎ、**Gate 0〜3（上流完全性・厳格適用・監視シンボル接触・保護ファイル改ざん防止。`check` はここまで）および Gate 4（Atomic 昇格＆ロールバック）** を Fail-Closed で検証する依存クレートゼロの Rust 製 CLI です。
 
 ## 特徴
 
@@ -36,7 +36,7 @@ patch-gate gate0 <manifest_file> <repo_or_archive_path> [--log-file <path>]
 
 # Gate 0 (任意) -> Gate 3a -> Gate 1 -> Gate 2 を一括検証（失敗時は診断バンドル出力可）
 patch-gate check <repo> <old_ref> <new_ref> <spec_file> \
-  [--manifest <manifest_file>] [--diag-out <md_path>] [--log-file <path>]
+  --manifest <manifest_file> [--diag-out <md_path>] [--log-file <path>]
 
 # Gate 1〜4 の個別実行
 patch-gate gate1 <worktree> <patch_file> [--apply] [--log-file <path>]
@@ -49,6 +49,7 @@ patch-gate gate4 <current_link> <new_target> <lock_file> [--log-file <path>]
 
 - `patchsets/dsh-client-remote-connection/`：CSP `worker-src 'self' blob:` 追加＋`SameSite=Lax` パッチ・Spec・Node.js 契約テスト
 - `patchsets/dsh-api-session-controller/`：displayhint キャッシュ・`applyListDelta` 降順維持・`listDelta` フォールバック用 Spec・Node.js 契約テスト（`src/` 3 ファイル差分を適用して再ビルドする運用）
+- `patchsets/dsh-acp-load-session/`：ACP load-session パッチ・Spec・Node.js 契約テスト（npm_dir モード）
 
 ## 開発・検証
 
@@ -67,7 +68,8 @@ patch-gate check --manifest patchsets/dsh-client-remote-connection/manifest.toml
 ```
 
 In `kind = "npm_dir"` mode, `patch-gate` runs fail-closed:
-1. **Gate 0**: Resolves `target_dir` (or `target_dir_fallback`) and verifies `package.json` exists (plus optional `pinned_sha256`).
+1. **Gate 0**: Resolves `target_dir` (or `target_dir_fallback`) and verifies `package.json` exists (and required `pinned_sha256`).
 2. **Gate 3a**: Verifies SHA-256 of every `contract_test` / `protected_file` listed in `spec_file` before touching the target directory.
 3. **Gate 1**: Strictly applies `patch_file` (`git apply`), or confirms idempotency via reverse-check if already applied (`CONFLICT` exits `10`).
+   なお、`build_cmd` が宣言されていれば、適用直後にビルドを実行し、失敗時は `COMMAND_FAILED` で停止します。
 4. **Gate 3b**: Executes each `contract_test` with `test_runner` (default `node`) passing the resolved package directory as `argv[1]` (`COMMAND_FAILED` exits `14`).
