@@ -52,6 +52,7 @@ impl ParsedPatchSpec {
         let mut protected_files = Vec::new();
         let mut retire_when = None;
 
+        let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
         for (idx, raw_line) in content.lines().enumerate() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {

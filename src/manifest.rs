@@ -45,7 +45,7 @@ fn is_hex_len(s: &str, expected_len: usize) -> bool {
 }
 
 fn expand_path(base_dir: &Path, raw: &str) -> PathBuf {
-    let home = env::var_os("HOME").map(PathBuf::from);
+    let home = env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(rest) = raw.strip_prefix("~/") {
         if let Some(h) = home {
             return h.join(rest);
@@ -87,6 +87,7 @@ impl Manifest {
         let mut apply_patch: bool = true;
         let mut build_cmd: Option<Vec<String>> = None;
 
+        let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
         for (idx, raw_line) in content.lines().enumerate() {
             let line = raw_line.trim();
             if line.is_empty()
