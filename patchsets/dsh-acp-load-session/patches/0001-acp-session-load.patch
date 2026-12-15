@@ -1,0 +1,74 @@
+diff --git a/lib/index.js b/lib/index.js
+index 631ac4b..d2e8e56 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -1126,6 +1126,7 @@ function apply(ctx, config) {
+ 					version: "0.0.1"
+ 				},
+ 				agentCapabilities: {
++					loadSession: true,
+ 					mcpCapabilities: { http: true },
+ 					promptCapabilities: {
+ 						image: imagePromptEnabled,
+@@ -1230,6 +1231,52 @@ function apply(ctx, config) {
+ 				activating.delete(sessionId);
+ 			});
+ 		},
++		async loadSession(params, signal) {
++			const res = await this.resumeSession(params, signal);
++			const sessionId = params.sessionId;
++			const record = sessions.get(sessionId);
++			if (record !== void 0) {
++				const session = record.agent.session;
++				const allEvents = await session.readEvents();
++				const surfaceSeqs = session.surface?.nodes ? new Set(session.surface.nodes) : void 0;
++				const activeToolCallIds = new Set();
++				for (const ev of allEvents) {
++					if (ev.type === "tool/result" && (surfaceSeqs === void 0 || surfaceSeqs.has(ev.seq))) {
++						const callId = ev.data?.message?.toolCallId;
++						if (callId !== void 0) activeToolCallIds.add(callId);
++					}
++				}
++				for (const ev of allEvents) {
++					if (signal?.aborted) break;
++					try {
++						if (ev.type === "user/message") {
++							if (surfaceSeqs !== void 0 && !surfaceSeqs.has(ev.seq)) continue;
++							const rawContent = ev.data?.content;
++							if (typeof rawContent === "string" && rawContent.length > 0) {
++								await notify({ sessionId, update: { sessionUpdate: "user_message_chunk", ...(ev.data?.id !== void 0 ? { messageId: ev.data.id } : {}), content: { type: "text", text: rawContent } } });
++							} else if (Array.isArray(rawContent)) {
++								for (const block of rawContent) {
++									const content = await assistantBlockToAcp(ctx, block);
++									if (content !== void 0) await notify({ sessionId, update: { sessionUpdate: "user_message_chunk", ...(ev.data?.id !== void 0 ? { messageId: ev.data.id } : {}), content } });
++								}
++							}
++						} else if (ev.type === "assistant/message") {
++							if (surfaceSeqs !== void 0 && !surfaceSeqs.has(ev.seq)) continue;
++							for (const update of await assistantUpdates(ctx, session, ev)) await notify({ sessionId, update });
++						} else if (ev.type === "tool/call") {
++							if (surfaceSeqs !== void 0 && !activeToolCallIds.has(ev.data?.callId)) continue;
++							await notify({ sessionId, update: toolCallUpdate(ev) });
++						} else if (ev.type === "tool/result") {
++							if (surfaceSeqs !== void 0 && !surfaceSeqs.has(ev.seq)) continue;
++							await notify({ sessionId, update: await toolResultUpdate(ctx, ev) });
++						}
++					} catch (error) {
++						ctx.logger?.warn?.(`acp: session/load replay skipped event seq=${ev.seq}: ${errorChain(error)}`);
++					}
++				}
++			}
++			return res;
++		},
+ 		async listSessions(params, signal) {
+ 			assertOpen();
+ 			if (params.cwd !== void 0 && params.cwd !== null && !isAbsolute(params.cwd)) throw invalidParams(`cwd must be an absolute path: ${params.cwd}`);
+@@ -1297,7 +1344,7 @@ function apply(ctx, config) {
+ 	const connection = agent({ name: "deepseek-harness-acp" }).onRequest(methods.agent.initialize, ({ params }) => implementation.initialize(params)).onRequest(methods.agent.authenticate, async ({ params }) => {
+ 		await implementation.authenticate(params);
+ 		return {};
+-	}).onRequest(methods.agent.session.new, ({ params, signal }) => implementation.newSession(params, signal)).onRequest(methods.agent.session.list, ({ params, signal }) => implementation.listSessions(params, signal)).onRequest(methods.agent.session.resume, ({ params, signal }) => implementation.resumeSession(params, signal)).onRequest(methods.agent.session.close, ({ params }) => implementation.closeSession(params)).onRequest(methods.agent.session.setConfigOption, ({ params, signal }) => implementation.setSessionConfigOption(params, signal)).onRequest(methods.agent.session.prompt, ({ params, signal }) => implementation.prompt(params, signal)).onNotification(methods.agent.session.cancel, ({ params }) => implementation.cancel(params)).connect(stream);
++	}).onRequest(methods.agent.session.new, ({ params, signal }) => implementation.newSession(params, signal)).onRequest(methods.agent.session.list, ({ params, signal }) => implementation.listSessions(params, signal)).onRequest(methods.agent.session.resume, ({ params, signal }) => implementation.resumeSession(params, signal)).onRequest(methods.agent.session.load, ({ params, signal }) => implementation.loadSession(params, signal)).onRequest(methods.agent.session.close, ({ params }) => implementation.closeSession(params)).onRequest(methods.agent.session.setConfigOption, ({ params, signal }) => implementation.setSessionConfigOption(params, signal)).onRequest(methods.agent.session.prompt, ({ params, signal }) => implementation.prompt(params, signal)).onNotification(methods.agent.session.cancel, ({ params }) => implementation.cancel(params)).connect(stream);
+ 	const conn = connection.client;
+ 	let quiescing;
+ 	const quiesce = () => {
