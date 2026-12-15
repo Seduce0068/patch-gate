@@ -1,0 +1,8 @@
+id = "0001-acp-session-load"
+patch_file = "../patches/0001-acp-session-load.patch"
+why = "ACP クライアント（T3 Code 等）から既存 DSH セッションの履歴を復元できるよう session/load（loadSession）と loadSession capability 広告を追加する"
+invariant = "initialize の agentCapabilities に loadSession: true が含まれ mcpCapabilities: { http: true } が不変であること"
+invariant = "loadSession が resumeSession 後に surface 上の user/assistant/tool イベントを session/update 通知でリプレイし、ACP ルータに methods.agent.session.load が登録されること"
+watch = "lib/index.js:agentCapabilities,resumeSession,listSessions,methods.agent.session.resume"
+contract_test = "../tests/contract/0001_acp_session_load_contract.mjs:68d65dc4c4c0f9048ef9a01e2298204849f7981067c7db59dcbec774cb6f3ba7"
+retire_when = "上流 @deepseek-ai/dsh-acp が session/load（loadSession）を標準サポートしたら廃止"
