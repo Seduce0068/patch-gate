@@ -475,6 +475,77 @@ pub fn run_spec_check(
     Ok(GateOutcome::Pass)
 }
 
+/// Orchestrate Gate 0 (npm_dir package presence/pin) -> Gate 3a (protected contract test hashes)
+/// -> Gate 1 (strict patch apply / idempotent reverse check) -> Gate 3b (execute contract tests).
+pub fn run_npm_dir_manifest_check(
+    manifest: &Manifest,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    if manifest.upstream_kind != manifest::UpstreamKind::NpmDir {
+        return Err(format!(
+            "{}: standalone `check --manifest` requires kind = \"npm_dir\" (git manifests require `<repo> <old_ref> <new_ref> <spec_file>`)",
+            manifest.upstream_name
+        ));
+    }
+
+    let target_dir = manifest.resolve_target_dir()?;
+    let g0 = gate0_verify_upstream(manifest, &target_dir, logger)?;
+    if g0 != GateOutcome::Pass {
+        return Ok(g0);
+    }
+
+    let spec_path = manifest
+        .spec_file
+        .as_deref()
+        .ok_or_else(|| format!("{}: missing spec_file in manifest", manifest.upstream_name))?;
+    let spec = ParsedPatchSpec::load(spec_path)?;
+
+    let g3 = gate3_verify_protected_hashes(&spec.protected_files, logger)?;
+    if g3 != GateOutcome::Pass {
+        return Ok(g3);
+    }
+
+    let g1 = gate1_strict_apply(&target_dir, &spec.patch_file, manifest.apply_patch, logger)?;
+    match g1 {
+        GateOutcome::Pass => {}
+        GateOutcome::AlreadyUpStreamedCandidate if manifest.apply_patch => {
+            logger.log("gate1: patch already present in npm_dir; verifying contract tests");
+        }
+        other => return Ok(other),
+    }
+
+    let runner = manifest.test_runner.as_deref().unwrap_or("node");
+    for pf in &spec.protected_files {
+        logger.log(&format!(
+            "gate3: running contract test {} {} {}",
+            runner,
+            pf.path.display(),
+            target_dir.display()
+        ));
+        let out = Command::new(runner)
+            .arg(&pf.path)
+            .arg(&target_dir)
+            .output()
+            .map_err(|e| format!("failed to run contract test runner '{}': {}", runner, e))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let detail = if !stderr.is_empty() { stderr } else { stdout };
+            let msg = format!(
+                "contract test {} failed (exit={:?}): {}",
+                pf.path.display(),
+                out.status.code(),
+                detail
+            );
+            logger.log(&format!("gate3: COMMAND_FAILED {}", msg));
+            return Ok(GateOutcome::CommandFailed(msg));
+        }
+    }
+
+    logger.log("gate3: PASS all contract tests");
+    Ok(GateOutcome::Pass)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -846,6 +917,100 @@ mod tests {
         assert!(bundle.contains("Extend timeout to 30s"));
         assert!(bundle.contains("Do NOT modify protected files"));
         assert!(bundle.contains("v3 upstream changed timeout"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_npm_dir_manifest_apply_idempotent_and_fail_closed() {
+        let dir = unique_tmp_dir("npm-dir");
+        let pkg_dir = dir.join("pkg");
+        let ps_dir = dir.join("patchset");
+        fs::create_dir_all(pkg_dir.join("lib")).unwrap();
+        fs::create_dir_all(ps_dir.join("patches")).unwrap();
+        fs::create_dir_all(ps_dir.join("specs")).unwrap();
+        fs::create_dir_all(ps_dir.join("tests")).unwrap();
+
+        fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+        fs::write(
+            pkg_dir.join("lib/index.js"),
+            "const cookie = 'HttpOnly; SameSite=Strict';\n",
+        )
+        .unwrap();
+        fs::write(
+            ps_dir.join("patches/0001-lax.patch"),
+            "--- a/lib/index.js\n+++ b/lib/index.js\n@@ -1 +1 @@\n-const cookie = 'HttpOnly; SameSite=Strict';\n+const cookie = 'HttpOnly; SameSite=Lax';\n",
+        )
+        .unwrap();
+
+        let test_script = ps_dir.join("tests/check.sh");
+        fs::write(
+            &test_script,
+            "#!/bin/sh\ngrep -q 'SameSite=Lax' \"$1/lib/index.js\"\n",
+        )
+        .unwrap();
+        let test_sha = sha256_file(&test_script).unwrap();
+
+        fs::write(
+            ps_dir.join("specs/0001-lax.spec"),
+            format!(
+                "id = \"0001-lax\"\npatch_file = \"../patches/0001-lax.patch\"\nwhy = \"Use SameSite=Lax\"\ncontract_test = \"../tests/check.sh:{}\"\n",
+                test_sha
+            ),
+        )
+        .unwrap();
+
+        let mf_path = ps_dir.join("manifest.toml");
+        fs::write(
+            &mf_path,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\ntarget_dir_fallback = \"{}\"\nspec_file = \"specs/0001-lax.spec\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                dir.join("missing-primary").display(),
+                pkg_dir.display()
+            ),
+        )
+        .unwrap();
+
+        let mf = Manifest::load(&mf_path).unwrap();
+        let mut logger = Logger::new(None).unwrap();
+
+        // 1. Fresh apply via fallback dir + contract test PASS
+        assert_eq!(
+            run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
+        assert!(fs::read_to_string(pkg_dir.join("lib/index.js"))
+            .unwrap()
+            .contains("SameSite=Lax"));
+
+        // 2. Idempotent second run (patch already present) + contract test PASS
+        assert_eq!(
+            run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
+
+        // 3. Tampered contract test -> ProtectedFileModified (fail-closed)
+        fs::write(&test_script, "#!/bin/sh\nexit 0\n").unwrap();
+        assert!(matches!(
+            run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
+            GateOutcome::ProtectedFileModified(_)
+        ));
+
+        // Restore valid contract test and simulate upstream conflict
+        fs::write(
+            &test_script,
+            "#!/bin/sh\ngrep -q 'SameSite=Lax' \"$1/lib/index.js\"\n",
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("lib/index.js"),
+            "const cookie = 'rewritten';\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
+            GateOutcome::Conflict(_)
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }
