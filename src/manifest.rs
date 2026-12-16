@@ -45,7 +45,9 @@ fn is_hex_len(s: &str, expected_len: usize) -> bool {
 }
 
 fn expand_path(base_dir: &Path, raw: &str) -> PathBuf {
-    let home = env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let home = env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     if let Some(rest) = raw.strip_prefix("~/") {
         if let Some(h) = home {
             return h.join(rest);
