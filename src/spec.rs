@@ -13,6 +13,7 @@ pub struct ParsedPatchSpec {
     pub invariants: Vec<String>,
     pub watched_files: Vec<WatchedFile>,
     pub protected_files: Vec<ProtectedFileSpec>,
+    pub contract_tests: Vec<PathBuf>,
     pub retire_when: Option<String>,
 }
 
@@ -50,6 +51,7 @@ impl ParsedPatchSpec {
         let mut invariants = Vec::new();
         let mut watched_files = Vec::new();
         let mut protected_files = Vec::new();
+        let mut contract_tests = Vec::new();
         let mut retire_when = None;
 
         for (idx, raw_line) in content.lines().enumerate() {
@@ -115,8 +117,12 @@ impl ParsedPatchSpec {
                             key
                         ));
                     }
+                    let resolved = base_dir.join(path_str.trim());
+                    if key == "contract_test" {
+                        contract_tests.push(resolved.clone());
+                    }
                     protected_files.push(ProtectedFileSpec {
-                        path: base_dir.join(path_str.trim()),
+                        path: resolved,
                         sha256: sha.to_ascii_lowercase(),
                     });
                 }
@@ -142,6 +148,7 @@ impl ParsedPatchSpec {
             invariants,
             watched_files,
             protected_files,
+            contract_tests,
             retire_when,
         })
     }
@@ -236,8 +243,10 @@ pub fn prepare_fix_bundle(
     md.push_str("\n```\n");
 
     if let Some(parent) = out_md.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create dir {}: {}", parent.display(), e))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create dir {}: {}", parent.display(), e))?;
+        }
     }
     fs::write(out_md, md).map_err(|e| {
         format!(

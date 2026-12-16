@@ -35,6 +35,15 @@ fn extract_opt(args: &mut Vec<String>, flag: &str) -> Option<PathBuf> {
     None
 }
 
+fn extract_flag(args: &mut Vec<String>, flag: &str) -> bool {
+    if let Some(pos) = args.iter().position(|a| a == flag) {
+        args.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
 fn report(outcome: GateOutcome) -> ExitCode {
     match outcome {
         GateOutcome::Pass => {
@@ -201,8 +210,12 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        "gate1" if args.len() >= 3 => {
-            let apply = args.iter().any(|a| a == "--apply");
+        "gate1" => {
+            let apply = extract_flag(&mut args, "--apply");
+            if args.len() != 3 {
+                usage();
+                return ExitCode::from(2);
+            }
             match gate1_strict_apply(Path::new(&args[1]), Path::new(&args[2]), apply, &mut logger) {
                 Ok(out) => report(out),
                 Err(e) => {
