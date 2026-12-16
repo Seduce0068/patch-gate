@@ -92,6 +92,7 @@ impl ParsedPatchSpec {
         let mut protected_files = Vec::new();
         let mut retire_when = None;
 
+        let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
         for (idx, raw_line) in content.lines().enumerate() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -109,7 +110,7 @@ impl ParsedPatchSpec {
 
             match key {
                 "id" => id = Some(val),
-                "patch_file" => patch_file = Some(resolve_rel(&base_dir, &val, "patch_file")?),
+                "patch_file" => patch_file = Some(resolve_rel(base_dir, &val, "patch_file")?),
                 "why" => why = val,
                 "invariant" => invariants.push(val),
                 "retire_when" => retire_when = Some(val),
@@ -187,7 +188,7 @@ impl ParsedPatchSpec {
                         ));
                     }
                     protected_files.push(ProtectedFileSpec {
-                        path: resolve_rel(&base_dir, path_str.trim(), key)?,
+                        path: resolve_rel(base_dir, path_str.trim(), key)?,
                         sha256: sha.to_ascii_lowercase(),
                     });
                 }
