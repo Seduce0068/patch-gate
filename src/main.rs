@@ -35,6 +35,15 @@ fn extract_opt(args: &mut Vec<String>, flag: &str) -> Option<PathBuf> {
     None
 }
 
+fn extract_flag(args: &mut Vec<String>, flag: &str) -> bool {
+    if let Some(pos) = args.iter().position(|a| a == flag) {
+        args.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
 fn report(outcome: GateOutcome) -> ExitCode {
     match outcome {
         GateOutcome::Pass => {
@@ -146,15 +155,16 @@ fn main() -> ExitCode {
             }
         }
         "check" if args.len() == 5 => {
-            let loaded_manifest = match manifest_opt {
-                Some(ref mp) => match Manifest::load(mp) {
-                    Ok(m) => Some(m),
-                    Err(e) => {
-                        eprintln!("MANIFEST_ERROR: {}", e);
-                        return ExitCode::from(2);
-                    }
-                },
-                None => None,
+            let Some(manifest_path) = manifest_opt.as_ref() else {
+                eprintln!("ERROR: check requires --manifest <manifest_file> (Gate 0 upstream verification)");
+                return ExitCode::from(2);
+            };
+            let loaded_manifest = match Manifest::load(manifest_path) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("MANIFEST_ERROR: {}", e);
+                    return ExitCode::from(2);
+                }
             };
             match ParsedPatchSpec::load(Path::new(&args[4])) {
                 Ok(spec) => match run_spec_check(
@@ -162,7 +172,7 @@ fn main() -> ExitCode {
                     &args[2],
                     &args[3],
                     &spec,
-                    loaded_manifest.as_ref(),
+                    Some(&loaded_manifest),
                     diag_out.as_deref(),
                     &mut logger,
                 ) {
@@ -201,8 +211,12 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        "gate1" if args.len() >= 3 => {
-            let apply = args.iter().any(|a| a == "--apply");
+        "gate1" => {
+            let apply = extract_flag(&mut args, "--apply");
+            if args.len() != 3 {
+                usage();
+                return ExitCode::from(2);
+            }
             match gate1_strict_apply(Path::new(&args[1]), Path::new(&args[2]), apply, &mut logger) {
                 Ok(out) => report(out),
                 Err(e) => {

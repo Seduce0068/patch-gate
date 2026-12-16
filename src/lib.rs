@@ -138,19 +138,6 @@ fn sha256_compress(h: &mut [u32; 8], chunk: &[u8]) {
 }
 
 pub fn sha256_bytes(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
@@ -353,7 +340,7 @@ pub fn gate3_verify_protected_hashes(
 ) -> Result<GateOutcome, String> {
     for spec in specs {
         let actual = sha256_file(&spec.path)?;
-        if actual != spec.sha256 {
+        if !actual.eq_ignore_ascii_case(&spec.sha256) {
             let msg = format!(
                 "{}: expected {}, actual {}",
                 spec.path.display(),
@@ -402,15 +389,22 @@ pub fn gate4_atomic_promote(
     readiness: Option<(&str, &[&str])>,
     logger: &mut Logger,
 ) -> Result<GateOutcome, String> {
-    let parent = current_link
+    let raw_parent = current_link
         .parent()
         .ok_or_else(|| format!("invalid symlink path: {}", current_link.display()))?;
+    let parent = if raw_parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        raw_parent
+    };
     fs::create_dir_all(parent)
         .map_err(|e| format!("failed to create parent {}: {}", parent.display(), e))?;
 
     if let Some(lp) = lock_file.parent() {
-        fs::create_dir_all(lp)
-            .map_err(|e| format!("failed to create lock parent {}: {}", lp.display(), e))?;
+        if !lp.as_os_str().is_empty() {
+            fs::create_dir_all(lp)
+                .map_err(|e| format!("failed to create lock parent {}: {}", lp.display(), e))?;
+        }
     }
     let _lock = match OpenOptions::new()
         .write(true)
@@ -490,6 +484,12 @@ pub fn gate4_atomic_promote(
                 fs::rename(&rb_tmp, current_link)
                     .map_err(|e| format!("rollback rename failed: {}", e))?;
                 logger.log(&format!("gate4: ROLLED_BACK -> {}", prev.display()));
+            } else {
+                let _ = fs::remove_file(current_link);
+                logger.log(&format!(
+                    "gate4: ROLLED_BACK_REMOVED {}",
+                    current_link.display()
+                ));
             }
             return Ok(GateOutcome::ReadinessFailedRolledBack(reason));
         }
@@ -617,15 +617,15 @@ pub fn run_npm_dir_manifest_check(
     }
 
     let runner = manifest.test_runner.as_deref().unwrap_or("node");
-    for pf in &spec.protected_files {
+    for test_path in &spec.contract_tests {
         logger.log(&format!(
             "gate3: running contract test {} {} {}",
             runner,
-            pf.path.display(),
+            test_path.display(),
             target_dir.display()
         ));
         let out = Command::new(runner)
-            .arg(&pf.path)
+            .arg(test_path)
             .arg(&target_dir)
             .output()
             .map_err(|e| format!("failed to run contract test runner '{}': {}", runner, e))?;
@@ -635,7 +635,7 @@ pub fn run_npm_dir_manifest_check(
             let detail = if !stderr.is_empty() { stderr } else { stdout };
             let msg = format!(
                 "contract test {} failed (exit={:?}): {}",
-                pf.path.display(),
+                test_path.display(),
                 out.status.code(),
                 detail
             );
@@ -1034,6 +1034,7 @@ mod tests {
         fs::create_dir_all(ps_dir.join("tests")).unwrap();
 
         fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+        let pkg_sha = sha256_file(&pkg_dir.join("package.json")).unwrap();
         fs::write(
             pkg_dir.join("lib/index.js"),
             "const cookie = 'HttpOnly; SameSite=Strict';\n",
@@ -1066,9 +1067,10 @@ mod tests {
         fs::write(
             &mf_path,
             format!(
-                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\ntarget_dir_fallback = \"{}\"\nspec_file = \"specs/0001-lax.spec\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\ntarget_dir_fallback = \"{}\"\nspec_file = \"specs/0001-lax.spec\"\ntest_runner = \"sh\"\napply_patch = true\npinned_sha256 = \"{}\"\n",
                 dir.join("missing-primary").display(),
-                pkg_dir.display()
+                pkg_dir.display(),
+                pkg_sha
             ),
         )
         .unwrap();
@@ -1129,6 +1131,7 @@ mod tests {
         fs::create_dir_all(ps_dir.join("tests")).unwrap();
 
         fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+        let pkg_sha = sha256_file(&pkg_dir.join("package.json")).unwrap();
         fs::write(pkg_dir.join("src/index.ts"), "export const v = 1;\n").unwrap();
         fs::write(pkg_dir.join("lib/client.js"), "exports.v = 1;\n").unwrap();
         fs::write(
@@ -1184,9 +1187,10 @@ mod tests {
         fs::write(
             &mf_path,
             format!(
-                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001-v2.spec\"\nbuild_cmd = \"sh {}\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001-v2.spec\"\nbuild_cmd = \"sh {}\"\ntest_runner = \"sh\"\napply_patch = true\npinned_sha256 = \"{}\"\n",
                 pkg_dir.display(),
-                build_sh.display()
+                build_sh.display(),
+                pkg_sha
             ),
         )
         .unwrap();
@@ -1197,6 +1201,110 @@ mod tests {
             run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
             GateOutcome::Pass
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_gate3_uppercase_sha256_accepted() {
+        let dir = unique_tmp_dir("gate3-upper");
+        let f = dir.join("file.txt");
+        fs::write(&f, "hello").unwrap();
+        let upper = sha256_file(&f).unwrap().to_ascii_uppercase();
+        let mut logger = Logger::new(None).unwrap();
+        let specs = vec![ProtectedFileSpec {
+            path: f,
+            sha256: upper,
+        }];
+        assert_eq!(
+            gate3_verify_protected_hashes(&specs, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_gate4_initial_promote_readiness_failure_removes_symlink() {
+        let dir = unique_tmp_dir("gate4-init-rb");
+        let rel_bad = dir.join("releases/v1-bad");
+        fs::create_dir_all(&rel_bad).unwrap();
+        let current = dir.join("current");
+        let lock = dir.join(".promote.lock");
+        let mut logger = Logger::new(None).unwrap();
+
+        assert!(matches!(
+            gate4_atomic_promote(&current, &rel_bad, &lock, Some(("false", &[])), &mut logger)
+                .unwrap(),
+            GateOutcome::ReadinessFailedRolledBack(_)
+        ));
+        assert!(fs::symlink_metadata(&current).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_npm_dir_protected_file_hashed_but_not_executed_as_contract_test() {
+        let dir = unique_tmp_dir("npm-protected-non-test");
+        let pkg_dir = dir.join("pkg");
+        let ps_dir = dir.join("patchset");
+        fs::create_dir_all(pkg_dir.join("lib")).unwrap();
+        fs::create_dir_all(ps_dir.join("patches")).unwrap();
+        fs::create_dir_all(ps_dir.join("specs")).unwrap();
+        fs::create_dir_all(ps_dir.join("tests")).unwrap();
+
+        fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+        fs::write(pkg_dir.join("lib/index.js"), "const x = 1;\n").unwrap();
+        fs::write(
+            ps_dir.join("patches/0001.patch"),
+            "--- a/lib/index.js\n+++ b/lib/index.js\n@@ -1 +1 @@\n-const x = 1;\n+const x = 2;\n",
+        )
+        .unwrap();
+
+        let test_script = ps_dir.join("tests/check.sh");
+        fs::write(
+            &test_script,
+            "#!/bin/sh\ngrep -q 'x = 2' \"$1/lib/index.js\"\n",
+        )
+        .unwrap();
+        let test_sha = sha256_file(&test_script).unwrap();
+
+        let protected_data = ps_dir.join("tests/fixture.json");
+        fs::write(&protected_data, "{\"not_a_shell_script\": true}\n").unwrap();
+        let data_sha = sha256_file(&protected_data).unwrap();
+
+        fs::write(
+            ps_dir.join("specs/0001.spec"),
+            format!(
+                "id = \"0001\"\npatch_file = \"../patches/0001.patch\"\nwhy = \"test\"\ncontract_test = \"../tests/check.sh:{}\"\nprotected_file = \"../tests/fixture.json:{}\"\n",
+                test_sha, data_sha
+            ),
+        )
+        .unwrap();
+
+        let pkg_sha = sha256_file(&pkg_dir.join("package.json")).unwrap();
+        let mf_path = ps_dir.join("manifest.toml");
+        fs::write(
+            &mf_path,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\npinned_sha256 = \"{}\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001.spec\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                pkg_sha,
+                pkg_dir.display()
+            ),
+        )
+        .unwrap();
+
+        let mf = Manifest::load(&mf_path).unwrap();
+        let mut logger = Logger::new(None).unwrap();
+        assert_eq!(
+            run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
+
+        // Tampering with protected_file must still be caught fail-closed
+        fs::write(&protected_data, "{\"tampered\": true}\n").unwrap();
+        assert!(matches!(
+            run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
+            GateOutcome::ProtectedFileModified(_)
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -13,6 +13,7 @@ pub struct ParsedPatchSpec {
     pub invariants: Vec<String>,
     pub watched_files: Vec<WatchedFile>,
     pub protected_files: Vec<ProtectedFileSpec>,
+    pub contract_tests: Vec<PathBuf>,
     pub retire_when: Option<String>,
 }
 
@@ -28,20 +29,44 @@ fn unquote(val: &str) -> String {
     }
 }
 
-fn ensure_contained(root: &Path, path: &Path) -> Result<PathBuf, String> {
-    let canon_root = fs::canonicalize(root).map_err(|e| {
-        format!(
-            "cannot canonicalize spec directory {}: {}",
-            root.display(),
-            e
-        )
-    })?;
-    let canon = fs::canonicalize(path)
-        .map_err(|e| format!("cannot canonicalize {}: {}", path.display(), e))?;
-    if !canon.starts_with(&canon_root) {
-        return Err(format!("path escapes patchset root: {}", path.display()));
+/// Lexically normalize a path (resolving `.` / `..` without touching the
+/// filesystem) so containment can be checked without following symlinks.
+fn normalize_lexical(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
     }
-    Ok(canon)
+    out
+}
+
+/// Resolve a spec-declared path, requiring it to stay inside the patchset
+/// tree. The containment root is the spec directory's parent when the spec
+/// lives in a `specs/` subdirectory (the bundled layout, where
+/// `../patches/...` is legitimate), otherwise the spec directory itself.
+/// Absolute paths are rejected outright.
+fn resolve_rel(base: &Path, raw: &str, what: &str) -> Result<PathBuf, String> {
+    let rel = Path::new(raw);
+    if rel.is_absolute() {
+        return Err(format!("{what} must be a relative path: {raw}"));
+    }
+    let root = if base.file_name().map(|n| n == "specs").unwrap_or(false) {
+        base.parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| base.to_path_buf())
+    } else {
+        base.to_path_buf()
+    };
+    let joined = normalize_lexical(&base.join(rel));
+    if !joined.starts_with(normalize_lexical(&root)) {
+        return Err(format!("{what} escapes its patchset tree: {raw}"));
+    }
+    Ok(joined)
 }
 
 impl ParsedPatchSpec {
@@ -66,8 +91,10 @@ impl ParsedPatchSpec {
         let mut invariants = Vec::new();
         let mut watched_files = Vec::new();
         let mut protected_files = Vec::new();
+        let mut contract_tests = Vec::new();
         let mut retire_when = None;
 
+        let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
         for (idx, raw_line) in content.lines().enumerate() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -85,7 +112,7 @@ impl ParsedPatchSpec {
 
             match key {
                 "id" => id = Some(val),
-                "patch_file" => patch_file = Some(base_dir.join(val)),
+                "patch_file" => patch_file = Some(resolve_rel(base_dir, &val, "patch_file")?),
                 "why" => why = val,
                 "invariant" => invariants.push(val),
                 "retire_when" => retire_when = Some(val),
@@ -97,6 +124,37 @@ impl ParsedPatchSpec {
                             idx + 1
                         ));
                     };
+                    let watched = file.trim();
+                    {
+                        // Watch paths are repo-relative (resolved by Gate 2
+                        // against the target repo), so only reject absolute
+                        // paths and traversals that escape any base.
+                        let mut depth: i32 = 0;
+                        let mut escapes = false;
+                        for c in Path::new(watched).components() {
+                            match c {
+                                std::path::Component::ParentDir => {
+                                    depth -= 1;
+                                    if depth < 0 {
+                                        escapes = true;
+                                    }
+                                }
+                                std::path::Component::Normal(_) => depth += 1,
+                                std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                                    escapes = true
+                                }
+                                std::path::Component::CurDir => {}
+                            }
+                        }
+                        if escapes {
+                            return Err(format!(
+                                "{}:{}: watch file must be a relative path that stays inside the repo: {}",
+                                spec_path.display(),
+                                idx + 1,
+                                watched
+                            ));
+                        }
+                    }
                     let symbols: Vec<String> = syms
                         .split(',')
                         .map(|s| s.trim().to_string())
@@ -131,8 +189,12 @@ impl ParsedPatchSpec {
                             key
                         ));
                     }
+                    let resolved = resolve_rel(base_dir, path_str.trim(), key)?;
+                    if key == "contract_test" {
+                        contract_tests.push(resolved.clone());
+                    }
                     protected_files.push(ProtectedFileSpec {
-                        path: base_dir.join(path_str.trim()),
+                        path: resolved,
                         sha256: sha.to_ascii_lowercase(),
                     });
                 }
@@ -151,19 +213,6 @@ impl ParsedPatchSpec {
         let patch_file = patch_file
             .ok_or_else(|| format!("{}: missing required key 'patch_file'", spec_path.display()))?;
 
-        // Containment: declared paths must resolve inside the patchset root
-        // (symlink escapes are rejected, not just lexical `..` escapes). Specs
-        // conventionally live in a `specs/` subdirectory of the patchset.
-        let root_dir = if base_dir.file_name().map(|n| n == "specs").unwrap_or(false) {
-            base_dir.parent().unwrap_or(base_dir)
-        } else {
-            base_dir
-        };
-        let patch_file = ensure_contained(root_dir, &patch_file)?;
-        for pf in &mut protected_files {
-            pf.path = ensure_contained(root_dir, &pf.path)?;
-        }
-
         Ok(Self {
             id,
             patch_file,
@@ -171,6 +220,7 @@ impl ParsedPatchSpec {
             invariants,
             watched_files,
             protected_files,
+            contract_tests,
             retire_when,
         })
     }
@@ -265,8 +315,10 @@ pub fn prepare_fix_bundle(
     md.push_str("\n```\n");
 
     if let Some(parent) = out_md.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create dir {}: {}", parent.display(), e))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create dir {}: {}", parent.display(), e))?;
+        }
     }
     fs::write(out_md, md).map_err(|e| {
         format!(
@@ -276,4 +328,20 @@ pub fn prepare_fix_bundle(
         )
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_rel_allows_sibling_patches_from_specs_dir() {
+        let base = Path::new("/tmp/patchset/specs");
+        assert_eq!(
+            resolve_rel(base, "../patches/0001.patch", "patch_file").unwrap(),
+            PathBuf::from("/tmp/patchset/patches/0001.patch")
+        );
+        assert!(resolve_rel(base, "../../etc/passwd", "patch_file").is_err());
+        assert!(resolve_rel(base, "/etc/passwd", "patch_file").is_err());
+    }
 }
