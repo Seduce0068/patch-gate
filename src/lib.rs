@@ -975,6 +975,7 @@ mod tests {
         fs::create_dir_all(ps_dir.join("tests")).unwrap();
 
         fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+        let pkg_sha = sha256_file(&pkg_dir.join("package.json")).unwrap();
         fs::write(
             pkg_dir.join("lib/index.js"),
             "const cookie = 'HttpOnly; SameSite=Strict';\n",
@@ -1007,9 +1008,10 @@ mod tests {
         fs::write(
             &mf_path,
             format!(
-                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\ntarget_dir_fallback = \"{}\"\nspec_file = \"specs/0001-lax.spec\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\ntarget_dir_fallback = \"{}\"\nspec_file = \"specs/0001-lax.spec\"\ntest_runner = \"sh\"\napply_patch = true\npinned_sha256 = \"{}\"\n",
                 dir.join("missing-primary").display(),
-                pkg_dir.display()
+                pkg_dir.display(),
+                pkg_sha
             ),
         )
         .unwrap();
@@ -1070,6 +1072,7 @@ mod tests {
         fs::create_dir_all(ps_dir.join("tests")).unwrap();
 
         fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+        let pkg_sha = sha256_file(&pkg_dir.join("package.json")).unwrap();
         fs::write(pkg_dir.join("src/index.ts"), "export const v = 1;\n").unwrap();
         fs::write(pkg_dir.join("lib/client.js"), "exports.v = 1;\n").unwrap();
         fs::write(
@@ -1125,9 +1128,10 @@ mod tests {
         fs::write(
             &mf_path,
             format!(
-                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001-v2.spec\"\nbuild_cmd = \"sh {}\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001-v2.spec\"\nbuild_cmd = \"sh {}\"\ntest_runner = \"sh\"\napply_patch = true\npinned_sha256 = \"{}\"\n",
                 pkg_dir.display(),
-                build_sh.display()
+                build_sh.display(),
+                pkg_sha
             ),
         )
         .unwrap();
@@ -1217,11 +1221,13 @@ mod tests {
         )
         .unwrap();
 
+        let pkg_sha = sha256_file(&pkg_dir.join("package.json")).unwrap();
         let mf_path = ps_dir.join("manifest.toml");
         fs::write(
             &mf_path,
             format!(
-                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001.spec\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\npinned_sha256 = \"{}\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001.spec\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                pkg_sha,
                 pkg_dir.display()
             ),
         )

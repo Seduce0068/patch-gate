@@ -155,15 +155,16 @@ fn main() -> ExitCode {
             }
         }
         "check" if args.len() == 5 => {
-            let loaded_manifest = match manifest_opt {
-                Some(ref mp) => match Manifest::load(mp) {
-                    Ok(m) => Some(m),
-                    Err(e) => {
-                        eprintln!("MANIFEST_ERROR: {}", e);
-                        return ExitCode::from(2);
-                    }
-                },
-                None => None,
+            let Some(manifest_path) = manifest_opt.as_ref() else {
+                eprintln!("ERROR: check requires --manifest <manifest_file> (Gate 0 upstream verification)");
+                return ExitCode::from(2);
+            };
+            let loaded_manifest = match Manifest::load(manifest_path) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("MANIFEST_ERROR: {}", e);
+                    return ExitCode::from(2);
+                }
             };
             match ParsedPatchSpec::load(Path::new(&args[4])) {
                 Ok(spec) => match run_spec_check(
@@ -171,7 +172,7 @@ fn main() -> ExitCode {
                     &args[2],
                     &args[3],
                     &spec,
-                    loaded_manifest.as_ref(),
+                    Some(&loaded_manifest),
                     diag_out.as_deref(),
                     &mut logger,
                 ) {
