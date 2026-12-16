@@ -43,12 +43,21 @@ patch-gate gate1 <worktree> <patch_file> [--apply] [--log-file <path>]
 patch-gate gate2 <repo> <old_ref> <new_ref> <file:sym1,sym2> [--log-file <path>]
 patch-gate gate3-hash <protected_file> <expected_sha256> [--log-file <path>]
 patch-gate gate4 <current_link> <new_target> <lock_file> [--log-file <path>]
+
+# standalone manifest モード（npm_dir。v0.2.0+。詳細は後述の Standalone 節）
+patch-gate check --manifest <manifest_file> [--log-file <path>]
+
+# 修正提案バンドル（診断用 Markdown）の生成
+patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
 ```
+
+`gate3_run_command`（Gate 3b のコマンド実行）と Gate 4 の readiness ロールバックはライブラリ API であり、CLI サブコマンドからは到達できません（`gate4` は readiness なしで実行されます）。
 
 ## 同梱 Patchset（DSH 用）
 
 - `patchsets/dsh-client-remote-connection/`：CSP `worker-src 'self' blob:` 追加＋`SameSite=Lax` パッチ・Spec・Node.js 契約テスト
 - `patchsets/dsh-api-session-controller/`：displayhint キャッシュ・`applyListDelta` 降順維持・`listDelta` フォールバック用 Spec・Node.js 契約テスト（`src/` 3 ファイル差分を適用して再ビルドする運用）
+- `patchsets/dsh-acp-load-session/`：session/load 対応パッチ・Spec・Node.js 契約テスト
 
 ## 開発・検証
 

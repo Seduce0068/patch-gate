@@ -17,7 +17,7 @@ jobs:
   rust-and-patchsets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
 
@@ -35,6 +35,7 @@ jobs:
           cargo build --quiet
           for spec in patchsets/*/specs/*.spec; do
             spec_dir="$(dirname "$spec")"
+            count=0
             while IFS= read -r line; do
               case "$line" in
                 contract_test\ =*|protected_file\ =*)
@@ -43,7 +44,12 @@ jobs:
                   rel_path="${val%:*}"
                   sha="${val##*:}"
                   ./target/debug/patch-gate gate3-hash "${spec_dir}/${rel_path}" "$sha"
+                  count=$((count + 1))
                   ;;
               esac
             done < "$spec"
+            if grep -q "contract_test" "$spec" && [ "$count" -eq 0 ]; then
+              echo "::error::no contract_test/protected_file entries extracted from $spec (parser mismatch?)"
+              exit 1
+            fi
           done
