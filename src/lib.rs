@@ -283,6 +283,16 @@ pub fn gate1_strict_apply(
     Ok(GateOutcome::Conflict(check_err))
 }
 
+pub(crate) fn validate_git_ref(git_ref: &str, label: &str) -> Result<(), String> {
+    if git_ref.is_empty() || git_ref.starts_with('-') {
+        return Err(format!(
+            "invalid {label} '{}': must be non-empty and must not start with '-'",
+            git_ref
+        ));
+    }
+    Ok(())
+}
+
 /// Gate 2: Text-level diff intersection against `watched_symbols`.
 pub fn gate2_watched_symbols(
     repo: &Path,
@@ -291,6 +301,8 @@ pub fn gate2_watched_symbols(
     watched: &[WatchedFile],
     logger: &mut Logger,
 ) -> Result<GateOutcome, String> {
+    validate_git_ref(old_ref, "old_ref")?;
+    validate_git_ref(new_ref, "new_ref")?;
     let mut touched = Vec::new();
     let range = format!("{}..{}", old_ref, new_ref);
 
@@ -594,12 +606,38 @@ pub fn run_npm_dir_manifest_check(
                 cmd_parts.join(" "),
                 target_dir.display()
             ));
-            let out = Command::new(&cmd_parts[0])
+            let rollback_patch = |logger: &mut Logger| {
+                if let Ok(abs_patch) = fs::canonicalize(&spec.patch_file) {
+                    let rev = Command::new("git")
+                        .current_dir(&target_dir)
+                        .args(["apply", "--reverse"])
+                        .arg(&abs_patch)
+                        .output();
+                    match rev {
+                        Ok(o) if o.status.success() => {
+                            logger.log("gate1: ROLLED_BACK patch after build_cmd failure");
+                        }
+                        _ => {
+                            logger.log(
+                                "gate1: WARN failed to roll back patch after build_cmd failure",
+                            );
+                        }
+                    }
+                }
+            };
+            let out = match Command::new(&cmd_parts[0])
                 .args(&cmd_parts[1..])
                 .current_dir(&target_dir)
                 .output()
-                .map_err(|e| format!("failed to run build_cmd '{}': {}", cmd_parts[0], e))?;
+            {
+                Ok(o) => o,
+                Err(e) => {
+                    rollback_patch(logger);
+                    return Err(format!("failed to run build_cmd '{}': {}", cmd_parts[0], e));
+                }
+            };
             if !out.status.success() {
+                rollback_patch(logger);
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 let detail = if !stderr.is_empty() { stderr } else { stdout };
@@ -1305,6 +1343,145 @@ mod tests {
             run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
             GateOutcome::ProtectedFileModified(_)
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_duplicate_keys_and_ref_injection_fail_closed() {
+        let dir = unique_tmp_dir("fail-closed-hardening");
+        let (v1, _patch) = init_sample_repo(&dir);
+        let mut logger = Logger::new(None).unwrap();
+
+        // Duplicate verify_signature in manifest.toml must be rejected fail-closed
+        let dup_mf = dir.join("dup.toml");
+        fs::write(
+            &dup_mf,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"git\"\npinned_commit = \"{}\"\nverify_signature = true\nverify_signature = false\n",
+                v1
+            ),
+        )
+        .unwrap();
+        assert!(Manifest::load(&dup_mf).is_err());
+
+        // Duplicate patch_file in spec must be rejected fail-closed
+        let dup_spec = dir.join("dup.spec");
+        fs::write(
+            &dup_spec,
+            "id = \"0001\"\npatch_file = \"0001-timeout.patch\"\npatch_file = \"0001-timeout.patch\"\n",
+        )
+        .unwrap();
+        assert!(ParsedPatchSpec::load(&dup_spec).is_err());
+
+        // Option-like git refs must be rejected in Gate 2 and prepare_fix_bundle
+        let watched = vec![WatchedFile {
+            file: "client.rs".to_string(),
+            symbols: vec!["DEFAULT_TIMEOUT_MS".to_string()],
+        }];
+        assert!(
+            gate2_watched_symbols(&dir, "--output=/tmp/pwn", &v1, &watched, &mut logger).is_err()
+        );
+        assert!(gate2_watched_symbols(&dir, &v1, "--stat", &watched, &mut logger).is_err());
+
+        // Symlink inside patchset tree pointing outside must be rejected
+        let ps_dir = dir.join("ps");
+        fs::create_dir_all(ps_dir.join("specs")).unwrap();
+        fs::create_dir_all(ps_dir.join("patches")).unwrap();
+        let outside = dir.join("outside.patch");
+        fs::write(&outside, "secret").unwrap();
+        unix_fs::symlink(&outside, ps_dir.join("patches/escape.patch")).unwrap();
+        let sym_spec = ps_dir.join("specs/0001.spec");
+        fs::write(
+            &sym_spec,
+            "id = \"0001\"\npatch_file = \"../patches/escape.patch\"\n",
+        )
+        .unwrap();
+        assert!(ParsedPatchSpec::load(&sym_spec).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_npm_dir_build_cmd_failure_rolls_back_patch_for_clean_retry() {
+        let dir = unique_tmp_dir("npm-build-rollback");
+        let pkg_dir = dir.join("pkg");
+        let ps_dir = dir.join("patchset");
+        fs::create_dir_all(pkg_dir.join("src")).unwrap();
+        fs::create_dir_all(pkg_dir.join("lib")).unwrap();
+        fs::create_dir_all(ps_dir.join("patches")).unwrap();
+        fs::create_dir_all(ps_dir.join("specs")).unwrap();
+        fs::create_dir_all(ps_dir.join("tests")).unwrap();
+
+        fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+        let pkg_sha = sha256_file(&pkg_dir.join("package.json")).unwrap();
+        fs::write(pkg_dir.join("src/index.ts"), "export const v = 1;\n").unwrap();
+        fs::write(pkg_dir.join("lib/client.js"), "exports.v = 1;\n").unwrap();
+        fs::write(
+            ps_dir.join("patches/0001-v2.patch"),
+            "--- a/src/index.ts\n+++ b/src/index.ts\n@@ -1 +1 @@\n-export const v = 1;\n+export const v = 2;\n",
+        )
+        .unwrap();
+
+        let test_script = ps_dir.join("tests/check.sh");
+        fs::write(
+            &test_script,
+            "#!/bin/sh\ngrep -q 'exports.v = 2' \"$1/lib/client.js\"\n",
+        )
+        .unwrap();
+        let test_sha = sha256_file(&test_script).unwrap();
+
+        fs::write(
+            ps_dir.join("specs/0001-v2.spec"),
+            format!(
+                "id = \"0001-v2\"\npatch_file = \"../patches/0001-v2.patch\"\nwhy = \"Bump v\"\ncontract_test = \"../tests/check.sh:{}\"\n",
+                test_sha
+            ),
+        )
+        .unwrap();
+
+        // Build script fails on first run unless marker exists
+        let marker = dir.join("allow-build");
+        let build_sh = ps_dir.join("build.sh");
+        fs::write(
+            &build_sh,
+            format!(
+                "#!/bin/sh\n[ -f \"{}\" ] || exit 1\necho 'exports.v = 2;' > lib/client.js\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+
+        let mf_path = ps_dir.join("manifest.toml");
+        fs::write(
+            &mf_path,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\npinned_sha256 = \"{}\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001-v2.spec\"\nbuild_cmd = \"sh {}\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                pkg_sha,
+                pkg_dir.display(),
+                build_sh.display()
+            ),
+        )
+        .unwrap();
+
+        let mf = Manifest::load(&mf_path).unwrap();
+        let mut logger = Logger::new(None).unwrap();
+
+        // 1. Build fails -> patch must be rolled back so src/index.ts stays at v = 1
+        assert!(matches!(
+            run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
+            GateOutcome::CommandFailed(_)
+        ));
+        assert!(fs::read_to_string(pkg_dir.join("src/index.ts"))
+            .unwrap()
+            .contains("v = 1"));
+
+        // 2. Fix transient build issue -> retry re-applies patch, runs build_cmd, and passes!
+        fs::write(&marker, "ok").unwrap();
+        assert_eq!(
+            run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
+            GateOutcome::Pass
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

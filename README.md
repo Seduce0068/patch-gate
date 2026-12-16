@@ -34,9 +34,9 @@ patch-gate hash-file <path>
 # Gate 0: manifest.toml の pinned_commit / 署名 / pinned_sha256 を検証
 patch-gate gate0 <manifest_file> <repo_or_archive_path> [--log-file <path>]
 
-# Gate 0 (任意) -> Gate 3a -> Gate 1 -> Gate 2 を一括検証（失敗時は診断バンドル出力可）
+# Gate 0 (必須) -> Gate 3a -> Gate 1 -> Gate 2 を一括検証（失敗時は診断バンドル出力可）
 patch-gate check <repo> <old_ref> <new_ref> <spec_file> \
-  [--manifest <manifest_file>] [--diag-out <md_path>] [--log-file <path>]
+  --manifest <manifest_file> [--diag-out <md_path>] [--log-file <path>]
 
 # Gate 1〜4 の個別実行
 patch-gate gate1 <worktree> <patch_file> [--apply] [--log-file <path>]
@@ -76,7 +76,7 @@ patch-gate check --manifest patchsets/dsh-client-remote-connection/manifest.toml
 ```
 
 In `kind = "npm_dir"` mode, `patch-gate` runs fail-closed:
-1. **Gate 0**: Resolves `target_dir` (or `target_dir_fallback`) and verifies `package.json` exists (plus optional `pinned_sha256`).
+1. **Gate 0**: Resolves `target_dir` (or `target_dir_fallback`) and verifies `package.json` exists and matches the required `pinned_sha256`.
 2. **Gate 3a**: Verifies SHA-256 of every `contract_test` / `protected_file` listed in `spec_file` before touching the target directory.
 3. **Gate 1**: Strictly applies `patch_file` (`git apply`), or confirms idempotency via reverse-check if already applied (`CONFLICT` exits `10`).
 4. **Gate 3b**: Executes each `contract_test` with `test_runner` (default `node`) passing the resolved package directory as `argv[1]` (`COMMAND_FAILED` exits `14`).

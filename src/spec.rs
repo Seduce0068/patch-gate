@@ -51,11 +51,37 @@ fn normalize_lexical(p: &Path) -> PathBuf {
 /// `../patches/...` is legitimate), otherwise the spec directory itself.
 /// Absolute paths are rejected outright.
 fn resolve_rel(base: &Path, raw: &str, what: &str) -> Result<PathBuf, String> {
-    let rel = Path::new(raw);
-    if rel.is_absolute() {
-        return Err(format!("{what} must be a relative path: {raw}"));
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{what} must not be empty"));
     }
-    let root = if base.file_name().map(|n| n == "specs").unwrap_or(false) {
+    let rel = Path::new(trimmed);
+    if rel.is_absolute() {
+        return Err(format!("{what} must be a relative path: {trimmed}"));
+    }
+    let in_specs_dir = base.file_name().map(|n| n == "specs").unwrap_or(false);
+    let mut depth: i32 = if in_specs_dir { 1 } else { 0 };
+    for c in rel.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(format!("{what} escapes its patchset tree: {trimmed}"));
+                }
+            }
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Err(format!("{what} must be a relative path: {trimmed}"));
+            }
+            std::path::Component::CurDir => {}
+        }
+    }
+    if depth <= 0 {
+        return Err(format!(
+            "{what} must point to a path inside its patchset tree: {trimmed}"
+        ));
+    }
+    let root = if in_specs_dir {
         base.parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| base.to_path_buf())
@@ -63,8 +89,23 @@ fn resolve_rel(base: &Path, raw: &str, what: &str) -> Result<PathBuf, String> {
         base.to_path_buf()
     };
     let joined = normalize_lexical(&base.join(rel));
-    if !joined.starts_with(normalize_lexical(&root)) {
-        return Err(format!("{what} escapes its patchset tree: {raw}"));
+    let norm_root = normalize_lexical(&root);
+    if !joined.starts_with(&norm_root) {
+        return Err(format!("{what} escapes its patchset tree: {trimmed}"));
+    }
+    let root_for_canon = if root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        &root
+    };
+    if let (Ok(canon_root), Ok(canon_joined)) =
+        (fs::canonicalize(root_for_canon), fs::canonicalize(&joined))
+    {
+        if !canon_joined.starts_with(&canon_root) {
+            return Err(format!(
+                "{what} symlink escapes its patchset tree: {trimmed}"
+            ));
+        }
     }
     Ok(joined)
 }
@@ -87,7 +128,7 @@ impl ParsedPatchSpec {
 
         let mut id: Option<String> = None;
         let mut patch_file: Option<PathBuf> = None;
-        let mut why = String::new();
+        let mut why: Option<String> = None;
         let mut invariants = Vec::new();
         let mut watched_files = Vec::new();
         let mut protected_files = Vec::new();
@@ -111,11 +152,47 @@ impl ParsedPatchSpec {
             let val = unquote(v);
 
             match key {
-                "id" => id = Some(val),
-                "patch_file" => patch_file = Some(resolve_rel(base_dir, &val, "patch_file")?),
-                "why" => why = val,
+                "id" => {
+                    if id.is_some() {
+                        return Err(format!(
+                            "{}:{}: duplicate key 'id' (fail-closed)",
+                            spec_path.display(),
+                            idx + 1
+                        ));
+                    }
+                    id = Some(val);
+                }
+                "patch_file" => {
+                    if patch_file.is_some() {
+                        return Err(format!(
+                            "{}:{}: duplicate key 'patch_file' (fail-closed)",
+                            spec_path.display(),
+                            idx + 1
+                        ));
+                    }
+                    patch_file = Some(resolve_rel(base_dir, &val, "patch_file")?);
+                }
+                "why" => {
+                    if why.is_some() {
+                        return Err(format!(
+                            "{}:{}: duplicate key 'why' (fail-closed)",
+                            spec_path.display(),
+                            idx + 1
+                        ));
+                    }
+                    why = Some(val);
+                }
                 "invariant" => invariants.push(val),
-                "retire_when" => retire_when = Some(val),
+                "retire_when" => {
+                    if retire_when.is_some() {
+                        return Err(format!(
+                            "{}:{}: duplicate key 'retire_when' (fail-closed)",
+                            spec_path.display(),
+                            idx + 1
+                        ));
+                    }
+                    retire_when = Some(val);
+                }
                 "watch" => {
                     let Some((file, syms)) = val.split_once(':') else {
                         return Err(format!(
@@ -216,7 +293,7 @@ impl ParsedPatchSpec {
         Ok(Self {
             id,
             patch_file,
-            why,
+            why: why.unwrap_or_default(),
             invariants,
             watched_files,
             protected_files,
@@ -253,6 +330,8 @@ pub fn prepare_fix_bundle(
     .trim()
     .to_string();
 
+    crate::validate_git_ref(old_ref, "old_ref")?;
+    crate::validate_git_ref(new_ref, "new_ref")?;
     let range = format!("{}..{}", old_ref, new_ref);
     let mut log_args: Vec<&str> = vec!["log", "-p", &range, "--"];
     let watched_paths: Vec<&str> = spec.watched_files.iter().map(|w| w.file.as_str()).collect();
@@ -343,5 +422,21 @@ mod tests {
         );
         assert!(resolve_rel(base, "../../etc/passwd", "patch_file").is_err());
         assert!(resolve_rel(base, "/etc/passwd", "patch_file").is_err());
+        assert!(resolve_rel(base, "", "patch_file").is_err());
+        assert!(resolve_rel(base, "..", "patch_file").is_err());
+
+        // Relative spec paths (e.g. `0001.spec` -> base "", `specs/0001.spec` -> base "specs")
+        // must also reject traversal instead of silently dropping leading `..`.
+        assert!(resolve_rel(Path::new(""), "../etc/passwd", "patch_file").is_err());
+        assert!(resolve_rel(Path::new(""), "../../etc/passwd", "patch_file").is_err());
+        assert_eq!(
+            resolve_rel(Path::new(""), "0001.patch", "patch_file").unwrap(),
+            PathBuf::from("0001.patch")
+        );
+        assert!(resolve_rel(Path::new("specs"), "../../etc/passwd", "patch_file").is_err());
+        assert_eq!(
+            resolve_rel(Path::new("specs"), "../patches/0001.patch", "patch_file").unwrap(),
+            PathBuf::from("patches/0001.patch")
+        );
     }
 }
