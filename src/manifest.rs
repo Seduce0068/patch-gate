@@ -332,6 +332,12 @@ impl Manifest {
                 }
             }
             UpstreamKind::Tarball | UpstreamKind::SourceArchive => {
+                if verify_signature {
+                    return Err(format!(
+                        "{}: verify_signature = true is only supported for kind='git' (fail-closed)",
+                        path.display()
+                    ));
+                }
                 if pinned_sha256.is_none() {
                     return Err(format!(
                         "{}: archive kind requires 'pinned_sha256'",
@@ -340,6 +346,12 @@ impl Manifest {
                 }
             }
             UpstreamKind::NpmDir => {
+                if verify_signature {
+                    return Err(format!(
+                        "{}: verify_signature = true is only supported for kind='git' (fail-closed)",
+                        path.display()
+                    ));
+                }
                 if target_dir.is_none() {
                     return Err(format!(
                         "{}: kind='npm_dir' requires 'target_dir'",
@@ -464,6 +476,14 @@ pub fn gate0_verify_upstream(
             Ok(GateOutcome::Pass)
         }
         UpstreamKind::Tarball | UpstreamKind::SourceArchive => {
+            if manifest.verify_signature {
+                let msg = format!(
+                    "{}: verify_signature is not supported for archive upstreams (fail-closed)",
+                    manifest.upstream_name
+                );
+                logger.log(&format!("gate0: UPSTREAM_SIGNATURE_INVALID {}", msg));
+                return Ok(GateOutcome::UpstreamSignatureInvalid(msg));
+            }
             let expected = manifest
                 .pinned_sha256
                 .as_deref()
@@ -483,6 +503,14 @@ pub fn gate0_verify_upstream(
             Ok(GateOutcome::Pass)
         }
         UpstreamKind::NpmDir => {
+            if manifest.verify_signature {
+                let msg = format!(
+                    "{}: verify_signature is not supported for npm_dir upstreams (fail-closed)",
+                    manifest.upstream_name
+                );
+                logger.log(&format!("gate0: UPSTREAM_SIGNATURE_INVALID {}", msg));
+                return Ok(GateOutcome::UpstreamSignatureInvalid(msg));
+            }
             let pkg_json = target_path.join("package.json");
             if !pkg_json.is_file() {
                 let msg = format!(
