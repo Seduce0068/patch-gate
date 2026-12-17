@@ -38,23 +38,42 @@ jobs:
 
       - name: Verify bundled patchset contract hashes
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           cargo build --locked --quiet
-          for spec in patchsets/*/specs/*.spec; do
+          specs=(patchsets/*/specs/*.spec)
+          if [ "${#specs[@]}" -eq 0 ]; then
+            echo "::error::no bundled patchset .spec files found"
+            exit 1
+          fi
+          for spec in "${specs[@]}"; do
             spec_dir="$(dirname "$spec")"
             declared=$(grep -cE '^[[:space:]]*(contract_test|protected_file)[[:space:]]*=' "$spec" || true)
             count=0
             contract_files=()
-            while IFS= read -r line; do
-              case "$line" in
-                contract_test\ =*|protected_file\ =*)
-                  val="${line#*=}"
-                  val="$(echo "$val" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+            while IFS= read -r line || [ -n "$line" ]; do
+              trimmed="${line#"${line%%[![:space:]]*}"}"
+              case "$trimmed" in
+                contract_test=*|contract_test[[:space:]]*=*|protected_file=*|protected_file[[:space:]]*=*)
+                  val="${trimmed#*=}"
+                  val="$(printf '%s\n' "$val" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+                  case "$val" in
+                    *:*) ;;
+                    *)
+                      echo "::error::malformed hash entry in $spec: $line"
+                      exit 1
+                      ;;
+                  esac
                   rel_path="${val%:*}"
                   sha="${val##*:}"
+                  if [ -z "$rel_path" ] || [ -z "$sha" ]; then
+                    echo "::error::empty path or hash in $spec: $line"
+                    exit 1
+                  fi
                   ./target/debug/patch-gate gate3-hash "${spec_dir}/${rel_path}" "$sha"
                   count=$((count + 1))
-                  case "$line" in
-                    contract_test\ =*) contract_files+=("${spec_dir}/${rel_path}") ;;
+                  case "$trimmed" in
+                    contract_test=*|contract_test[[:space:]]*=*) contract_files+=("${spec_dir}/${rel_path}") ;;
                   esac
                   ;;
               esac
