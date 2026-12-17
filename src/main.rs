@@ -15,7 +15,7 @@ fn usage() {
   patch-gate hash-file <path>
   patch-gate gate0 <manifest_file> <repo_or_archive_path> [--log-file <path>]
   patch-gate check --manifest <manifest_file> [--log-file <path>]
-  patch-gate check <repo> <old_ref> <new_ref> <spec_file> [--manifest <manifest_file>] [--diag-out <md_path>] [--log-file <path>]
+  patch-gate check <repo> <old_ref> <new_ref> <spec_file> --manifest <manifest_file> [--diag-out <md_path>] [--log-file <path>]
   patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
   patch-gate gate1 <worktree> <patch_file> [--apply] [--log-file <path>]
   patch-gate gate2 <repo> <old_ref> <new_ref> <file:sym1,sym2> [--log-file <path>]
@@ -24,15 +24,19 @@ fn usage() {
     );
 }
 
-fn extract_opt(args: &mut Vec<String>, flag: &str) -> Option<PathBuf> {
+fn extract_opt(args: &mut Vec<String>, flag: &str) -> Result<Option<PathBuf>, String> {
     if let Some(pos) = args.iter().position(|a| a == flag) {
-        if pos + 1 < args.len() {
-            let p = PathBuf::from(args.remove(pos + 1));
-            args.remove(pos);
-            return Some(p);
+        if pos + 1 >= args.len() {
+            return Err(format!("missing value for {flag}"));
         }
+        let p = PathBuf::from(args.remove(pos + 1));
+        args.remove(pos);
+        if args.iter().any(|a| a == flag) {
+            return Err(format!("duplicate option {flag}"));
+        }
+        return Ok(Some(p));
     }
-    None
+    Ok(None)
 }
 
 fn extract_flag(args: &mut Vec<String>, flag: &str) -> bool {
@@ -95,9 +99,27 @@ fn report(outcome: GateOutcome) -> ExitCode {
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
-    let log_file = extract_opt(&mut args, "--log-file");
-    let diag_out = extract_opt(&mut args, "--diag-out");
-    let manifest_opt = extract_opt(&mut args, "--manifest");
+    let log_file = match extract_opt(&mut args, "--log-file") {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ERROR: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let diag_out = match extract_opt(&mut args, "--diag-out") {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ERROR: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let manifest_opt = match extract_opt(&mut args, "--manifest") {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ERROR: {}", e);
+            return ExitCode::from(2);
+        }
+    };
     let mut logger = match Logger::new(log_file.as_deref()) {
         Ok(l) => l,
         Err(e) => {

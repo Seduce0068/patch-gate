@@ -86,7 +86,7 @@ impl Manifest {
         let mut target_dir_fallbacks: Vec<PathBuf> = Vec::new();
         let mut spec_file: Option<PathBuf> = None;
         let mut test_runner: Option<String> = None;
-        let mut apply_patch: bool = true;
+        let mut apply_patch: Option<bool> = None;
         let mut build_cmd: Option<Vec<String>> = None;
 
         let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
@@ -108,8 +108,20 @@ impl Manifest {
             let key = k.trim();
             let val = unquote(v);
 
+            let dup_err = |k: &str| {
+                format!(
+                    "{}:{}: duplicate manifest key '{}' (fail-closed)",
+                    path.display(),
+                    idx + 1,
+                    k
+                )
+            };
+
             match key {
                 "schema_version" => {
+                    if schema_version.is_some() {
+                        return Err(dup_err(key));
+                    }
                     let parsed: u32 = val.parse().map_err(|_| {
                         format!(
                             "{}:{}: schema_version must be integer",
@@ -127,8 +139,16 @@ impl Manifest {
                     }
                     schema_version = Some(parsed);
                 }
-                "name" | "upstream_name" => upstream_name = Some(val),
+                "name" | "upstream_name" => {
+                    if upstream_name.is_some() {
+                        return Err(dup_err(key));
+                    }
+                    upstream_name = Some(val);
+                }
                 "kind" | "upstream_kind" => {
+                    if upstream_kind.is_some() {
+                        return Err(dup_err(key));
+                    }
                     upstream_kind = Some(match val.as_str() {
                         "git" => UpstreamKind::Git,
                         "tarball" => UpstreamKind::Tarball,
@@ -145,6 +165,9 @@ impl Manifest {
                     });
                 }
                 "pinned_commit" => {
+                    if pinned_commit.is_some() {
+                        return Err(dup_err(key));
+                    }
                     if !is_hex_len(&val, 40) {
                         return Err(format!(
                             "{}:{}: pinned_commit must be a full 40-char hex SHA (mutable tags/refs forbidden)",
@@ -155,6 +178,9 @@ impl Manifest {
                     pinned_commit = Some(val.to_ascii_lowercase());
                 }
                 "pinned_sha256" => {
+                    if pinned_sha256.is_some() {
+                        return Err(dup_err(key));
+                    }
                     if !is_hex_len(&val, 64) {
                         return Err(format!(
                             "{}:{}: pinned_sha256 must be a 64-char hex SHA-256",
@@ -165,6 +191,9 @@ impl Manifest {
                     pinned_sha256 = Some(val.to_ascii_lowercase());
                 }
                 "verify_signature" => {
+                    if verify_signature.is_some() {
+                        return Err(dup_err(key));
+                    }
                     verify_signature = Some(match val.as_str() {
                         "true" => true,
                         "false" => false,
@@ -179,6 +208,9 @@ impl Manifest {
                     });
                 }
                 "target_dir" => {
+                    if target_dir.is_some() {
+                        return Err(dup_err(key));
+                    }
                     if val.is_empty() {
                         return Err(format!(
                             "{}:{}: target_dir must not be empty",
@@ -199,6 +231,9 @@ impl Manifest {
                     target_dir_fallbacks.push(expand_path(base_dir, &val));
                 }
                 "spec_file" => {
+                    if spec_file.is_some() {
+                        return Err(dup_err(key));
+                    }
                     if val.is_empty() {
                         return Err(format!(
                             "{}:{}: spec_file must not be empty",
@@ -209,6 +244,9 @@ impl Manifest {
                     spec_file = Some(expand_path(base_dir, &val));
                 }
                 "test_runner" => {
+                    if test_runner.is_some() {
+                        return Err(dup_err(key));
+                    }
                     if val.is_empty() {
                         return Err(format!(
                             "{}:{}: test_runner must not be empty",
@@ -219,7 +257,10 @@ impl Manifest {
                     test_runner = Some(val);
                 }
                 "apply_patch" => {
-                    apply_patch = match val.as_str() {
+                    if apply_patch.is_some() {
+                        return Err(dup_err(key));
+                    }
+                    apply_patch = Some(match val.as_str() {
                         "true" => true,
                         "false" => false,
                         other => {
@@ -230,9 +271,12 @@ impl Manifest {
                                 other
                             ));
                         }
-                    };
+                    });
                 }
                 "build_cmd" => {
+                    if build_cmd.is_some() {
+                        return Err(dup_err(key));
+                    }
                     let parts: Vec<String> =
                         val.split_whitespace().map(|s| s.to_string()).collect();
                     if parts.is_empty() {
@@ -328,7 +372,7 @@ impl Manifest {
             target_dir_fallbacks,
             spec_file,
             test_runner,
-            apply_patch,
+            apply_patch: apply_patch.unwrap_or(true),
             build_cmd,
         })
     }
@@ -359,7 +403,7 @@ impl Manifest {
 /// Gate 0: Verify upstream source integrity before running any patch/build/test gates.
 /// - For `git`: verifies `HEAD^{commit}` equals `pinned_commit` and optionally runs `git verify-commit HEAD`.
 /// - For `tarball` / `source_archive`: verifies archive SHA-256 equals `pinned_sha256`.
-/// - For `npm_dir`: verifies `package.json` exists in the installed package directory (and optional `pinned_sha256`).
+/// - For `npm_dir`: verifies `package.json` exists in the installed package directory and matches `pinned_sha256`.
 pub fn gate0_verify_upstream(
     manifest: &Manifest,
     target_path: &Path,
