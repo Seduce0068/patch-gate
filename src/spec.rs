@@ -1,7 +1,11 @@
 use crate::{ProtectedFileSpec, WatchedFile};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static BUNDLE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const MAX_UPSTREAM_LOG_BYTES: usize = 32 * 1024;
 
@@ -333,7 +337,15 @@ pub fn prepare_fix_bundle(
     crate::validate_git_ref(old_ref, "old_ref")?;
     crate::validate_git_ref(new_ref, "new_ref")?;
     let range = format!("{}..{}", old_ref, new_ref);
-    let mut log_args: Vec<&str> = vec!["log", "-p", &range, "--"];
+    let mut log_args: Vec<&str> = vec![
+        "log",
+        "-p",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        &range,
+        "--",
+    ];
     let watched_paths: Vec<&str> = spec.watched_files.iter().map(|w| w.file.as_str()).collect();
     log_args.extend(watched_paths.iter().copied());
 
@@ -393,19 +405,57 @@ pub fn prepare_fix_bundle(
     md.push_str(upstream_log.trim());
     md.push_str("\n```\n");
 
-    if let Some(parent) = out_md.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create dir {}: {}", parent.display(), e))?;
+    if let Ok(meta) = fs::symlink_metadata(out_md) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to write diagnostic bundle to symlink {} (fail-closed)",
+                out_md.display()
+            ));
         }
     }
-    fs::write(out_md, md).map_err(|e| {
-        format!(
-            "failed to write diagnostic bundle {}: {}",
+    let parent = match out_md.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {
+            fs::create_dir_all(p)
+                .map_err(|e| format!("failed to create dir {}: {}", p.display(), e))?;
+            p
+        }
+        _ => Path::new("."),
+    };
+    let seq = BUNDLE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{}.tmp.{}.{}",
+        out_md
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("diag.md"),
+        std::process::id(),
+        seq
+    );
+    let tmp_path = parent.join(tmp_name);
+    let write_res = (|| -> Result<(), String> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("failed to create temp bundle {}: {}", tmp_path.display(), e))?;
+        f.write_all(md.as_bytes())
+            .map_err(|e| format!("failed to write temp bundle {}: {}", tmp_path.display(), e))?;
+        f.sync_all()
+            .map_err(|e| format!("failed to sync temp bundle {}: {}", tmp_path.display(), e))?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, out_md) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to promote diagnostic bundle {}: {}",
             out_md.display(),
             e
-        )
-    })?;
+        ));
+    }
     Ok(())
 }
 
