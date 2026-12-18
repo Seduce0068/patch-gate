@@ -249,14 +249,19 @@ fn main() -> ExitCode {
         }
         "gate2" if args.len() == 5 => {
             let mut parts = args[4].splitn(2, ':');
-            let file = parts.next().unwrap_or_default().to_string();
+            let file = parts.next().unwrap_or_default().trim().to_string();
             let symbols: Vec<String> = parts
                 .next()
                 .unwrap_or_default()
                 .split(',')
+                .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
                 .collect();
+            if file.is_empty() || symbols.is_empty() {
+                eprintln!("ERROR: gate2 requires <file:sym1,sym2> with non-empty file and symbols");
+                return ExitCode::from(2);
+            }
             let watched = vec![WatchedFile { file, symbols }];
             match gate2_watched_symbols(
                 Path::new(&args[1]),
