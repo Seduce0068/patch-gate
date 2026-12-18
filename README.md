@@ -53,6 +53,11 @@ patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
 
 `gate3_run_command`（Gate 3b のコマンド実行）と Gate 4 の readiness ロールバックはライブラリ API であり、CLI サブコマンドからは到達できません（`gate4` は readiness なしで実行されます）。
 
+## ログ・排他ロック運用
+
+- **実行ログ（`--log-file <path>`）**: 追記専用（`create(true).append(true)`）のプレーンテキスト 1 行ログを出力します。CLI 本体にローテーション機能はないため、定期実行時は `logrotate`（`copytruncate` 指定）または実行単位の日時付きファイル名で管理してください。
+- **排他ロック（`gate4` / `LOCK_BUSY` 終了コード `16`）**: `gate4` は `O_CREAT | O_EXCL` で `<lock_file>` を作成し `pid=<PID>` を書き込んだ後、正常終了・エラー終了時に `Drop` で自動削除します。`SIGKILL` や電源断で古いロックが残留した場合は、ロックファイル内の PID が稼働中の `patch-gate` プロセスでないことを確認してから手動で削除してください。
+
 ## 同梱 Patchset（DSH 用）
 
 - `patchsets/dsh-client-remote-connection/`：CSP `worker-src 'self' blob:` 追加＋`SameSite=Lax` パッチ・Spec・Node.js 契約テスト
@@ -61,10 +66,12 @@ patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
 
 ## 開発・検証
 
+CI（`.github/workflows/ci.yml`）と同等のローカル検証コマンド（詳細は [AGENTS.md](AGENTS.md) を参照）:
+
 ```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --verbose
 ```
 
 ## Standalone `npm_dir` Manifest Mode (v0.2.0+)
