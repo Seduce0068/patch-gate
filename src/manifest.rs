@@ -1,8 +1,11 @@
 use crate::{sha256_file, GateOutcome, Logger};
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpstreamKind {
@@ -44,36 +47,73 @@ fn is_hex_len(s: &str, expected_len: usize) -> bool {
     s.len() == expected_len && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn expand_path(base_dir: &Path, raw: &str) -> PathBuf {
-    let home = env::var_os("HOME")
+fn home_dir() -> Option<PathBuf> {
+    env::var_os("HOME")
         .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
-    if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(h) = home {
-            return h.join(rest);
-        }
-    } else if let Some(rest) = raw
-        .strip_prefix("$HOME/")
+        .or_else(|| env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
+fn expand_path_with_home(
+    base_dir: &Path,
+    raw: &str,
+    home: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(rest) = raw
+        .strip_prefix("~/")
+        .or_else(|| raw.strip_prefix("$HOME/"))
         .or_else(|| raw.strip_prefix("${HOME}/"))
     {
-        if let Some(h) = home {
-            return h.join(rest);
-        }
+        let h = home.ok_or_else(|| {
+            format!(
+                "cannot expand home-relative path '{}': HOME/USERPROFILE is not set",
+                raw
+            )
+        })?;
+        return Ok(h.join(rest));
     }
     let p = PathBuf::from(raw);
     if p.is_absolute() {
-        p
+        Ok(p)
     } else {
-        base_dir.join(p)
+        Ok(base_dir.join(p))
     }
+}
+
+fn expand_path(base_dir: &Path, raw: &str) -> Result<PathBuf, String> {
+    let home = home_dir();
+    expand_path_with_home(base_dir, raw, home.as_deref())
+}
+
+fn read_bounded_manifest(path: &Path) -> Result<String, String> {
+    let file = fs::File::open(path)
+        .map_err(|e| format!("failed to read manifest {}: {}", path.display(), e))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat manifest {}: {}", path.display(), e))?;
+    if !meta.is_file() {
+        return Err(format!("manifest {} is not a regular file", path.display()));
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read manifest {}: {}", path.display(), e))?;
+    if buf.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "manifest {} exceeds maximum allowed size of {} bytes",
+            path.display(),
+            MAX_MANIFEST_BYTES
+        ));
+    }
+    String::from_utf8(buf)
+        .map_err(|e| format!("manifest {} is not valid UTF-8: {}", path.display(), e))
 }
 
 impl Manifest {
     /// Fail-closed parser for `manifest.toml` upstream integrity fields.
     /// Rejects unknown keys, mutable refs (non-40-char SHAs), and omitted `verify_signature`.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let content = fs::read_to_string(path)
-            .map_err(|e| format!("failed to read manifest {}: {}", path.display(), e))?;
+        let content = read_bounded_manifest(path)?;
         let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
 
         let mut schema_version: Option<u32> = None;
@@ -88,6 +128,7 @@ impl Manifest {
         let mut test_runner: Option<String> = None;
         let mut apply_patch: Option<bool> = None;
         let mut build_cmd: Option<Vec<String>> = None;
+        let mut seen_repo = false;
 
         let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
         for (idx, raw_line) in content.lines().enumerate() {
@@ -142,6 +183,14 @@ impl Manifest {
                 "name" | "upstream_name" => {
                     if upstream_name.is_some() {
                         return Err(dup_err(key));
+                    }
+                    if val.is_empty() {
+                        return Err(format!(
+                            "{}:{}: {} must not be empty",
+                            path.display(),
+                            idx + 1,
+                            key
+                        ));
                     }
                     upstream_name = Some(val);
                 }
@@ -218,7 +267,9 @@ impl Manifest {
                             idx + 1
                         ));
                     }
-                    target_dir = Some(expand_path(base_dir, &val));
+                    let expanded = expand_path(base_dir, &val)
+                        .map_err(|e| format!("{}:{}: {}", path.display(), idx + 1, e))?;
+                    target_dir = Some(expanded);
                 }
                 "target_dir_fallback" => {
                     if val.is_empty() {
@@ -228,7 +279,9 @@ impl Manifest {
                             idx + 1
                         ));
                     }
-                    target_dir_fallbacks.push(expand_path(base_dir, &val));
+                    let expanded = expand_path(base_dir, &val)
+                        .map_err(|e| format!("{}:{}: {}", path.display(), idx + 1, e))?;
+                    target_dir_fallbacks.push(expanded);
                 }
                 "spec_file" => {
                     if spec_file.is_some() {
@@ -241,7 +294,9 @@ impl Manifest {
                             idx + 1
                         ));
                     }
-                    spec_file = Some(expand_path(base_dir, &val));
+                    let expanded = expand_path(base_dir, &val)
+                        .map_err(|e| format!("{}:{}: {}", path.display(), idx + 1, e))?;
+                    spec_file = Some(expanded);
                 }
                 "test_runner" => {
                     if test_runner.is_some() {
@@ -292,12 +347,19 @@ impl Manifest {
                             || first.starts_with("$HOME/")
                             || first.starts_with("${HOME}/")
                         {
-                            *first = expand_path(base_dir, first).display().to_string();
+                            let expanded_bin = expand_path(base_dir, first)
+                                .map_err(|e| format!("{}:{}: {}", path.display(), idx + 1, e))?;
+                            *first = expanded_bin.display().to_string();
                         }
                     }
                     build_cmd = Some(expanded);
                 }
-                "repo" => {}
+                "repo" => {
+                    if seen_repo {
+                        return Err(dup_err(key));
+                    }
+                    seen_repo = true;
+                }
                 other => {
                     return Err(format!(
                         "{}:{}: unknown manifest key '{}' (fail-closed)",
@@ -423,10 +485,17 @@ pub fn gate0_verify_upstream(
 ) -> Result<GateOutcome, String> {
     match manifest.upstream_kind {
         UpstreamKind::Git => {
-            let expected = manifest
+            let expected_raw = manifest
                 .pinned_commit
                 .as_deref()
                 .ok_or_else(|| "pinned_commit missing".to_string())?;
+            if !is_hex_len(expected_raw, 40) {
+                return Err(
+                    "pinned_commit must be a full 40-char hex SHA (mutable tags/refs forbidden)"
+                        .to_string(),
+                );
+            }
+            let expected = expected_raw.to_ascii_lowercase();
 
             let rev = Command::new("git")
                 .current_dir(target_path)
@@ -452,14 +521,15 @@ pub fn gate0_verify_upstream(
             if manifest.verify_signature {
                 let sig = Command::new("git")
                     .current_dir(target_path)
-                    .args(["verify-commit", "HEAD"])
+                    .args(["verify-commit", &expected])
                     .output()
                     .map_err(|e| format!("failed to execute git verify-commit: {}", e))?;
                 if !sig.status.success() {
                     let err = String::from_utf8_lossy(&sig.stderr).trim().to_string();
                     let msg = format!(
-                        "{}: git verify-commit HEAD failed ({})",
+                        "{}: git verify-commit {} failed ({})",
                         manifest.upstream_name,
+                        expected,
                         if err.is_empty() {
                             "unsigned or untrusted commit"
                         } else {
@@ -484,10 +554,14 @@ pub fn gate0_verify_upstream(
                 logger.log(&format!("gate0: UPSTREAM_SIGNATURE_INVALID {}", msg));
                 return Ok(GateOutcome::UpstreamSignatureInvalid(msg));
             }
-            let expected = manifest
+            let expected_raw = manifest
                 .pinned_sha256
                 .as_deref()
                 .ok_or_else(|| "pinned_sha256 missing".to_string())?;
+            if !is_hex_len(expected_raw, 64) {
+                return Err("pinned_sha256 must be a 64-char hex SHA-256".to_string());
+            }
+            let expected = expected_raw.to_ascii_lowercase();
             let actual = sha256_file(target_path)?;
             if actual != expected {
                 let msg = format!(
@@ -511,6 +585,14 @@ pub fn gate0_verify_upstream(
                 logger.log(&format!("gate0: UPSTREAM_SIGNATURE_INVALID {}", msg));
                 return Ok(GateOutcome::UpstreamSignatureInvalid(msg));
             }
+            let expected_raw = manifest
+                .pinned_sha256
+                .as_deref()
+                .ok_or_else(|| "pinned_sha256 missing".to_string())?;
+            if !is_hex_len(expected_raw, 64) {
+                return Err("pinned_sha256 must be a 64-char hex SHA-256".to_string());
+            }
+            let expected = expected_raw.to_ascii_lowercase();
             let pkg_json = target_path.join("package.json");
             if !pkg_json.is_file() {
                 let msg = format!(
@@ -521,24 +603,187 @@ pub fn gate0_verify_upstream(
                 logger.log(&format!("gate0: UPSTREAM_PIN_MISMATCH {}", msg));
                 return Ok(GateOutcome::UpstreamPinMismatch(msg));
             }
-            if let Some(expected) = manifest.pinned_sha256.as_deref() {
-                let actual = sha256_file(&pkg_json)?;
-                if actual != expected {
-                    let msg = format!(
-                        "{}: package.json expected pinned_sha256 {}, actual {}",
-                        manifest.upstream_name, expected, actual
-                    );
-                    logger.log(&format!("gate0: UPSTREAM_PIN_MISMATCH {}", msg));
-                    return Ok(GateOutcome::UpstreamPinMismatch(msg));
-                }
-                logger.log(&format!(
-                    "gate0: PASS npm_dir package.json pinned_sha256 {}",
-                    expected
-                ));
-            } else {
-                logger.log(&format!("gate0: PASS npm_dir {}", target_path.display()));
+            let actual = sha256_file(&pkg_json)?;
+            if actual != expected {
+                let msg = format!(
+                    "{}: package.json expected pinned_sha256 {}, actual {}",
+                    manifest.upstream_name, expected, actual
+                );
+                logger.log(&format!("gate0: UPSTREAM_PIN_MISMATCH {}", msg));
+                return Ok(GateOutcome::UpstreamPinMismatch(msg));
             }
+            logger.log(&format!(
+                "gate0: PASS npm_dir package.json pinned_sha256 {}",
+                expected
+            ));
             Ok(GateOutcome::Pass)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!(
+            "patch-gate-manifest-test-{}-{}-{}",
+            label,
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_manifest_load_rejects_oversized_and_non_regular() {
+        let dir = temp_dir("bounds");
+        // Directory is not a regular file
+        let err_dir = Manifest::load(&dir).unwrap_err();
+        assert!(err_dir.contains("not a regular file"), "got: {}", err_dir);
+
+        // Oversized manifest (> MAX_MANIFEST_BYTES) is rejected
+        let big = dir.join("big.toml");
+        let payload = vec![b'#'; (MAX_MANIFEST_BYTES as usize) + 16];
+        fs::write(&big, payload).unwrap();
+        let err_big = Manifest::load(&big).unwrap_err();
+        assert!(
+            err_big.contains("exceeds maximum allowed size"),
+            "got: {}",
+            err_big
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_manifest_load_rejects_empty_name_and_duplicate_repo() {
+        let dir = temp_dir("empty-dup");
+        let empty_name = dir.join("empty_name.toml");
+        fs::write(
+            &empty_name,
+            "schema_version = 1\nname = \"\"\nkind = \"git\"\npinned_commit = \"0123456789abcdef0123456789abcdef01234567\"\nverify_signature = false\n",
+        )
+        .unwrap();
+        let err = Manifest::load(&empty_name).unwrap_err();
+        assert!(err.contains("must not be empty"), "got: {}", err);
+
+        let dup_repo = dir.join("dup_repo.toml");
+        fs::write(
+            &dup_repo,
+            "schema_version = 1\nname = \"demo\"\nrepo = \"a\"\nrepo = \"b\"\nkind = \"git\"\npinned_commit = \"0123456789abcdef0123456789abcdef01234567\"\nverify_signature = false\n",
+        )
+        .unwrap();
+        let err_dup = Manifest::load(&dup_repo).unwrap_err();
+        assert!(
+            err_dup.contains("duplicate manifest key"),
+            "got: {}",
+            err_dup
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_expand_path_with_home_fails_closed_when_unset() {
+        let base = Path::new("/tmp/manifest-base");
+        let home = Path::new("/home/tester");
+
+        assert_eq!(
+            expand_path_with_home(base, "~/pkg", Some(home)).unwrap(),
+            PathBuf::from("/home/tester/pkg")
+        );
+        assert_eq!(
+            expand_path_with_home(base, "$HOME/pkg", Some(home)).unwrap(),
+            PathBuf::from("/home/tester/pkg")
+        );
+        assert_eq!(
+            expand_path_with_home(base, "${HOME}/pkg", Some(home)).unwrap(),
+            PathBuf::from("/home/tester/pkg")
+        );
+        assert_eq!(
+            expand_path_with_home(base, "rel/spec", None).unwrap(),
+            PathBuf::from("/tmp/manifest-base/rel/spec")
+        );
+
+        for raw in ["~/pkg", "$HOME/pkg", "${HOME}/pkg"] {
+            let err = expand_path_with_home(base, raw, None).unwrap_err();
+            assert!(
+                err.contains("HOME/USERPROFILE is not set"),
+                "expected fail-closed home error for {}, got: {}",
+                raw,
+                err
+            );
+        }
+    }
+
+    #[test]
+    fn test_gate0_npm_dir_fails_closed_when_pin_missing_or_malformed() {
+        let dir = temp_dir("npm-pin");
+        fs::write(dir.join("package.json"), r#"{"name":"demo"}"#).unwrap();
+        let mut logger = Logger::new(None).unwrap();
+
+        let missing_pin = Manifest {
+            schema_version: 1,
+            upstream_name: "demo".to_string(),
+            upstream_kind: UpstreamKind::NpmDir,
+            pinned_commit: None,
+            pinned_sha256: None,
+            verify_signature: false,
+            target_dir: Some(dir.clone()),
+            target_dir_fallbacks: vec![],
+            spec_file: None,
+            test_runner: None,
+            apply_patch: true,
+            build_cmd: None,
+        };
+        let err = gate0_verify_upstream(&missing_pin, &dir, &mut logger).unwrap_err();
+        assert!(err.contains("pinned_sha256 missing"), "got: {}", err);
+
+        let bad_pin = Manifest {
+            pinned_sha256: Some("not-a-sha256".to_string()),
+            ..missing_pin
+        };
+        let err_bad = gate0_verify_upstream(&bad_pin, &dir, &mut logger).unwrap_err();
+        assert!(err_bad.contains("64-char hex"), "got: {}", err_bad);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_gate0_git_and_archive_reject_malformed_programmatic_pins() {
+        let dir = temp_dir("prog-pin");
+        let mut logger = Logger::new(None).unwrap();
+
+        let bad_git = Manifest {
+            schema_version: 1,
+            upstream_name: "demo".to_string(),
+            upstream_kind: UpstreamKind::Git,
+            pinned_commit: Some("--help".to_string()),
+            pinned_sha256: None,
+            verify_signature: true,
+            target_dir: None,
+            target_dir_fallbacks: vec![],
+            spec_file: None,
+            test_runner: None,
+            apply_patch: true,
+            build_cmd: None,
+        };
+        let err_git = gate0_verify_upstream(&bad_git, &dir, &mut logger).unwrap_err();
+        assert!(err_git.contains("40-char hex"), "got: {}", err_git);
+
+        let bad_tar = Manifest {
+            upstream_kind: UpstreamKind::Tarball,
+            pinned_commit: None,
+            pinned_sha256: Some("short".to_string()),
+            verify_signature: false,
+            ..bad_git
+        };
+        let err_tar = gate0_verify_upstream(&bad_tar, &dir, &mut logger).unwrap_err();
+        assert!(err_tar.contains("64-char hex"), "got: {}", err_tar);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
