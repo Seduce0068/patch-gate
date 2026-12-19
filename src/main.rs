@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use patch_gate::manifest::{gate0_verify_upstream, Manifest};
 use patch_gate::spec::{prepare_fix_bundle, ParsedPatchSpec};
 use patch_gate::{
