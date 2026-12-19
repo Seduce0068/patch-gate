@@ -8,6 +8,9 @@ use std::io::Write;
 use std::os::unix::fs::{self as unix_fs, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateOutcome {
@@ -43,13 +46,34 @@ pub struct Logger {
 impl Logger {
     pub fn new(path: Option<&Path>) -> Result<Self, String> {
         let file = match path {
-            Some(p) => Some(
-                OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(p)
-                    .map_err(|e| format!("failed to open log file {}: {}", p.display(), e))?,
-            ),
+            Some(p) => {
+                if let Ok(meta) = fs::symlink_metadata(p) {
+                    if meta.file_type().is_symlink() {
+                        return Err(format!(
+                            "refusing to open symlink log file {} (fail-closed)",
+                            p.display()
+                        ));
+                    }
+                }
+                if let Some(parent) = p.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent).map_err(|e| {
+                            format!(
+                                "failed to create log parent dir {}: {}",
+                                parent.display(),
+                                e
+                            )
+                        })?;
+                    }
+                }
+                Some(
+                    OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(p)
+                        .map_err(|e| format!("failed to open log file {}: {}", p.display(), e))?,
+                )
+            }
             None => None,
         };
         Ok(Self { file })
@@ -313,7 +337,16 @@ pub fn gate2_watched_symbols(
     for wf in watched {
         let output = Command::new("git")
             .current_dir(repo)
-            .args(["diff", "-U0", &range, "--", &wf.file])
+            .args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "-U0",
+                &range,
+                "--",
+                &wf.file,
+            ])
             .output()
             .map_err(|e| format!("failed to execute git diff: {}", e))?;
 
@@ -489,16 +522,17 @@ pub fn gate4_atomic_promote(
             ))
         }
     };
+    let tmp_seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_link = parent.join(format!(
-        ".{}.tmp.{}",
+        ".{}.tmp.{}.{}",
         current_link
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("current"),
-        std::process::id()
+        std::process::id(),
+        tmp_seq
     ));
 
-    let _ = fs::remove_file(&tmp_link);
     unix_fs::symlink(new_target, &tmp_link)
         .map_err(|e| format!("failed to create tmp symlink: {}", e))?;
     if let Err(e) = fs::rename(&tmp_link, current_link) {
@@ -528,8 +562,9 @@ pub fn gate4_atomic_promote(
                 Err(e) => e.to_string(),
             };
             if let Some(prev) = prev_target {
-                let rb_tmp = parent.join(format!(".rollback.tmp.{}", std::process::id()));
-                let _ = fs::remove_file(&rb_tmp);
+                let rb_seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let rb_tmp =
+                    parent.join(format!(".rollback.tmp.{}.{}", std::process::id(), rb_seq));
                 unix_fs::symlink(&prev, &rb_tmp)
                     .map_err(|e| format!("rollback symlink failed: {}", e))?;
                 if let Err(e) = fs::rename(&rb_tmp, current_link) {
@@ -538,7 +573,17 @@ pub fn gate4_atomic_promote(
                 }
                 logger.log(&format!("gate4: ROLLED_BACK -> {}", prev.display()));
             } else {
-                let _ = fs::remove_file(current_link);
+                match fs::remove_file(current_link) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(format!(
+                            "rollback remove_file {} failed: {}",
+                            current_link.display(),
+                            e
+                        ));
+                    }
+                }
                 logger.log(&format!(
                     "gate4: ROLLED_BACK_REMOVED {}",
                     current_link.display()
@@ -640,42 +685,69 @@ pub fn run_npm_dir_manifest_check(
         other => return Ok(other),
     };
 
-    let rollback_patch = |logger: &mut Logger, stage: &str, rebuild: bool| {
-        if let Ok(abs_patch) = fs::canonicalize(&spec.patch_file) {
-            let rev = Command::new("git")
-                .current_dir(&target_dir)
-                .args(["apply", "--reverse"])
-                .arg(&abs_patch)
-                .output();
-            match rev {
-                Ok(o) if o.status.success() => {
-                    logger.log(&format!("gate1: ROLLED_BACK patch after {stage} failure"));
-                    if rebuild {
-                        if let Some(ref cmd_parts) = manifest.build_cmd {
-                            match Command::new(&cmd_parts[0])
-                                .args(&cmd_parts[1..])
-                                .current_dir(&target_dir)
-                                .output()
-                            {
-                                Ok(bo) if bo.status.success() => {
-                                    logger.log("gate1: REBUILT target_dir after patch rollback");
-                                }
-                                _ => {
-                                    logger.log(
-                                        "gate1: WARN failed to rebuild target_dir after patch rollback",
-                                    );
-                                }
-                            }
-                        }
+    let rollback_patch = |logger: &mut Logger, stage: &str, rebuild: bool| -> Result<(), String> {
+        let abs_patch = fs::canonicalize(&spec.patch_file).map_err(|e| {
+            let err = format!(
+                "failed to canonicalize patch {} for rollback after {stage}: {e}",
+                spec.patch_file.display()
+            );
+            logger.log(&format!("gate1: ROLLBACK_FAILED {err}"));
+            err
+        })?;
+        let rev = Command::new("git")
+            .current_dir(&target_dir)
+            .args(["apply", "--reverse"])
+            .arg(&abs_patch)
+            .output()
+            .map_err(|e| {
+                let err = format!("failed to execute git apply --reverse after {stage}: {e}");
+                logger.log(&format!("gate1: ROLLBACK_FAILED {err}"));
+                err
+            })?;
+        if !rev.status.success() {
+            let stderr = String::from_utf8_lossy(&rev.stderr).trim().to_string();
+            let err = format!(
+                "git apply --reverse failed after {stage} (exit={:?}): {}",
+                rev.status.code(),
+                stderr
+            );
+            logger.log(&format!("gate1: ROLLBACK_FAILED {err}"));
+            return Err(err);
+        }
+        logger.log(&format!("gate1: ROLLED_BACK patch after {stage} failure"));
+        if rebuild {
+            if let Some(ref cmd_parts) = manifest.build_cmd {
+                match Command::new(&cmd_parts[0])
+                    .args(&cmd_parts[1..])
+                    .current_dir(&target_dir)
+                    .output()
+                {
+                    Ok(bo) if bo.status.success() => {
+                        logger.log("gate1: REBUILT target_dir after patch rollback");
                     }
-                }
-                _ => {
-                    logger.log(&format!(
-                        "gate1: WARN failed to roll back patch after {stage} failure"
-                    ));
+                    Ok(bo) => {
+                        let stderr = String::from_utf8_lossy(&bo.stderr).trim().to_string();
+                        let err = format!(
+                            "post-rollback build_cmd `{}` failed (exit={:?}): {}",
+                            cmd_parts.join(" "),
+                            bo.status.code(),
+                            stderr
+                        );
+                        logger.log(&format!("gate1: ROLLBACK_REBUILD_FAILED {err}"));
+                        return Err(err);
+                    }
+                    Err(e) => {
+                        let err = format!(
+                            "failed to execute post-rollback build_cmd '{}': {e}",
+                            cmd_parts[0]
+                        );
+                        logger.log(&format!("gate1: ROLLBACK_REBUILD_FAILED {err}"));
+                        return Err(err);
+                    }
                 }
             }
         }
+        Ok(())
     };
 
     let mut build_ran = false;
@@ -693,12 +765,16 @@ pub fn run_npm_dir_manifest_check(
             {
                 Ok(o) => o,
                 Err(e) => {
-                    rollback_patch(logger, "build_cmd", false);
-                    return Err(format!("failed to run build_cmd '{}': {}", cmd_parts[0], e));
+                    let rb_res = rollback_patch(logger, "build_cmd", false);
+                    let base = format!("failed to run build_cmd '{}': {}", cmd_parts[0], e);
+                    return match rb_res {
+                        Ok(()) => Err(base),
+                        Err(rb_err) => Err(format!("{base}; rollback also failed: {rb_err}")),
+                    };
                 }
             };
             if !out.status.success() {
-                rollback_patch(logger, "build_cmd", false);
+                let rb_res = rollback_patch(logger, "build_cmd", false);
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 let detail = if !stderr.is_empty() { stderr } else { stdout };
@@ -709,6 +785,11 @@ pub fn run_npm_dir_manifest_check(
                     detail
                 );
                 logger.log(&format!("gate1: COMMAND_FAILED {}", msg));
+                if let Err(rb_err) = rb_res {
+                    return Err(format!(
+                        "{msg}; rollback failed (target_dir dirty): {rb_err}"
+                    ));
+                }
                 return Ok(GateOutcome::CommandFailed(msg));
             }
             build_ran = true;
@@ -731,19 +812,21 @@ pub fn run_npm_dir_manifest_check(
         {
             Ok(o) => o,
             Err(e) => {
+                let base = format!("failed to run contract test runner '{}': {}", runner, e);
                 if newly_applied && manifest.apply_patch {
-                    rollback_patch(logger, "contract_test", build_ran);
+                    if let Err(rb_err) = rollback_patch(logger, "contract_test", build_ran) {
+                        return Err(format!("{base}; rollback also failed: {rb_err}"));
+                    }
                 }
-                return Err(format!(
-                    "failed to run contract test runner '{}': {}",
-                    runner, e
-                ));
+                return Err(base);
             }
         };
         if !out.status.success() {
-            if newly_applied && manifest.apply_patch {
-                rollback_patch(logger, "contract_test", build_ran);
-            }
+            let rb_res = if newly_applied && manifest.apply_patch {
+                rollback_patch(logger, "contract_test", build_ran)
+            } else {
+                Ok(())
+            };
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let detail = if !stderr.is_empty() { stderr } else { stdout };
@@ -754,6 +837,11 @@ pub fn run_npm_dir_manifest_check(
                 detail
             );
             logger.log(&format!("gate3: COMMAND_FAILED {}", msg));
+            if let Err(rb_err) = rb_res {
+                return Err(format!(
+                    "{msg}; rollback failed (target_dir dirty): {rb_err}"
+                ));
+            }
             return Ok(GateOutcome::CommandFailed(msg));
         }
     }
@@ -1710,5 +1798,137 @@ mod tests {
         assert!(validate_git_ref("main branch", "new_ref").is_err());
         assert!(validate_git_ref("v1.0.0\n", "new_ref").is_err());
         assert!(validate_git_ref("HEAD~1", "old_ref").is_ok());
+    }
+
+    #[test]
+    fn test_gate2_deterministic_under_color_and_ext_diff_gitconfig() {
+        let dir = unique_tmp_dir("gate2-gitconfig");
+        let (v1, _patch) = init_sample_repo(&dir);
+        let mut logger = Logger::new(None).unwrap();
+
+        fs::write(
+            dir.join("client.rs"),
+            "pub const DEFAULT_TIMEOUT_MS: u64 = 9000;\npub fn connect() -> u64 { DEFAULT_TIMEOUT_MS }\n",
+        )
+        .unwrap();
+        run_git(&dir, &["commit", "-aq", "-m", "change timeout"]);
+        let v2 = run_git(&dir, &["rev-parse", "HEAD"]);
+
+        // Poison repo git config with color.diff=always and an external diff driver
+        run_git(&dir, &["config", "color.diff", "always"]);
+        run_git(&dir, &["config", "diff.external", "true"]);
+
+        let watched = vec![WatchedFile {
+            file: "client.rs".to_string(),
+            symbols: vec!["DEFAULT_TIMEOUT_MS".to_string()],
+        }];
+        assert_eq!(
+            gate2_watched_symbols(&dir, &v1, &v2, &watched, &mut logger).unwrap(),
+            GateOutcome::WatchedSymbolTouched(vec!["client.rs:DEFAULT_TIMEOUT_MS".to_string()])
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_logger_and_diagnostic_bundle_reject_symlinks_and_create_parents() {
+        let dir = unique_tmp_dir("symlink-guard");
+        let (v1, _patch) = init_sample_repo(&dir);
+
+        // Logger::new creates missing parent directories for regular log paths
+        let nested_log = dir.join("logs/sub/gate.log");
+        let mut logger = Logger::new(Some(&nested_log)).unwrap();
+        logger.log("hello");
+        drop(logger);
+        assert!(fs::read_to_string(&nested_log).unwrap().contains("hello"));
+
+        // Logger::new rejects symlinks fail-closed without clobbering the target
+        let victim = dir.join("victim.txt");
+        fs::write(&victim, "original").unwrap();
+        let sym_log = dir.join("log.link");
+        unix_fs::symlink(&victim, &sym_log).unwrap();
+        assert!(Logger::new(Some(&sym_log)).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+
+        // prepare_fix_bundle rejects symlinks fail-closed without clobbering the target
+        let spec_path = dir.join("0001.spec");
+        fs::write(
+            &spec_path,
+            "id = \"0001\"\npatch_file = \"0001-timeout.patch\"\nwhy = \"test\"\n",
+        )
+        .unwrap();
+        let spec = ParsedPatchSpec::load(&spec_path).unwrap();
+        let sym_out = dir.join("diag.link");
+        unix_fs::symlink(&victim, &sym_out).unwrap();
+        assert!(prepare_fix_bundle(&dir, &v1, &v1, &spec, "Conflict", &sym_out).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_npm_dir_rollback_failure_fails_closed() {
+        let dir = unique_tmp_dir("npm-rb-fail");
+        let pkg_dir = dir.join("pkg");
+        let ps_dir = dir.join("patchset");
+        fs::create_dir_all(pkg_dir.join("src")).unwrap();
+        fs::create_dir_all(ps_dir.join("patches")).unwrap();
+        fs::create_dir_all(ps_dir.join("specs")).unwrap();
+        fs::create_dir_all(ps_dir.join("tests")).unwrap();
+
+        fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+        let pkg_sha = sha256_file(&pkg_dir.join("package.json")).unwrap();
+        fs::write(pkg_dir.join("src/index.ts"), "export const v = 1;\n").unwrap();
+        fs::write(
+            ps_dir.join("patches/0001.patch"),
+            "--- a/src/index.ts\n+++ b/src/index.ts\n@@ -1 +1 @@\n-export const v = 1;\n+export const v = 2;\n",
+        )
+        .unwrap();
+
+        let test_script = ps_dir.join("tests/check.sh");
+        fs::write(&test_script, "#!/bin/sh\nexit 0\n").unwrap();
+        let test_sha = sha256_file(&test_script).unwrap();
+        fs::write(
+            ps_dir.join("specs/0001.spec"),
+            format!(
+                "id = \"0001\"\npatch_file = \"../patches/0001.patch\"\nwhy = \"test\"\ncontract_test = \"../tests/check.sh:{}\"\n",
+                test_sha
+            ),
+        )
+        .unwrap();
+
+        // Build script corrupts the patched file before failing, making git apply --reverse fail
+        let build_sh = ps_dir.join("build.sh");
+        fs::write(
+            &build_sh,
+            "#!/bin/sh\necho 'export const v = 999;' > src/index.ts\nexit 1\n",
+        )
+        .unwrap();
+
+        let mf_path = ps_dir.join("manifest.toml");
+        fs::write(
+            &mf_path,
+            format!(
+                "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\npinned_sha256 = \"{}\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001.spec\"\nbuild_cmd = \"sh {}\"\ntest_runner = \"sh\"\napply_patch = true\n",
+                pkg_sha,
+                pkg_dir.display(),
+                build_sh.display()
+            ),
+        )
+        .unwrap();
+
+        let mf = Manifest::load(&mf_path).unwrap();
+        let log_file = dir.join("gate.log");
+        let mut logger = Logger::new(Some(&log_file)).unwrap();
+        let err = run_npm_dir_manifest_check(&mf, &mut logger).unwrap_err();
+        assert!(
+            err.contains("rollback failed"),
+            "expected fail-closed rollback error, got: {err}"
+        );
+        drop(logger);
+        let log_text = fs::read_to_string(&log_file).unwrap();
+        assert!(log_text.contains("gate1: ROLLBACK_FAILED"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
