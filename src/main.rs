@@ -24,9 +24,15 @@ fn usage() {
     );
 }
 
+const KNOWN_FLAGS: &[&str] = &["--log-file", "--diag-out", "--manifest", "--apply"];
+
 fn extract_opt(args: &mut Vec<String>, flag: &str) -> Result<Option<PathBuf>, String> {
     if let Some(pos) = args.iter().position(|a| a == flag) {
         if pos + 1 >= args.len() {
+            return Err(format!("missing value for {flag}"));
+        }
+        let val = &args[pos + 1];
+        if val.is_empty() || KNOWN_FLAGS.contains(&val.as_str()) {
             return Err(format!("missing value for {flag}"));
         }
         let p = PathBuf::from(args.remove(pos + 1));
@@ -39,13 +45,36 @@ fn extract_opt(args: &mut Vec<String>, flag: &str) -> Result<Option<PathBuf>, St
     Ok(None)
 }
 
-fn extract_flag(args: &mut Vec<String>, flag: &str) -> bool {
+fn extract_flag(args: &mut Vec<String>, flag: &str) -> Result<bool, String> {
     if let Some(pos) = args.iter().position(|a| a == flag) {
         args.remove(pos);
-        true
+        if args.iter().any(|a| a == flag) {
+            return Err(format!("duplicate option {flag}"));
+        }
+        Ok(true)
     } else {
-        false
+        Ok(false)
     }
+}
+
+fn validate_subcommand_opts(
+    subcmd: &str,
+    positional_len: usize,
+    has_manifest: bool,
+    has_diag_out: bool,
+) -> Result<(), String> {
+    if has_manifest && subcmd != "check" {
+        return Err(format!(
+            "--manifest is not supported for subcommand '{subcmd}'"
+        ));
+    }
+    if has_diag_out && !(subcmd == "check" && positional_len == 5) {
+        return Err(
+            "--diag-out is only supported for `check <repo> <old_ref> <new_ref> <spec_file> --manifest <manifest_file>`"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn report(outcome: GateOutcome) -> ExitCode {
@@ -120,6 +149,21 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.is_empty() {
+        usage();
+        return ExitCode::from(2);
+    }
+
+    if let Err(e) = validate_subcommand_opts(
+        args[0].as_str(),
+        args.len(),
+        manifest_opt.is_some(),
+        diag_out.is_some(),
+    ) {
+        eprintln!("ERROR: {}", e);
+        return ExitCode::from(2);
+    }
+
     let mut logger = match Logger::new(log_file.as_deref()) {
         Ok(l) => l,
         Err(e) => {
@@ -127,11 +171,6 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-
-    if args.is_empty() {
-        usage();
-        return ExitCode::from(2);
-    }
 
     match args[0].as_str() {
         "hash-file" if args.len() == 2 => match sha256_file(Path::new(&args[1])) {
@@ -234,7 +273,13 @@ fn main() -> ExitCode {
             }
         },
         "gate1" => {
-            let apply = extract_flag(&mut args, "--apply");
+            let apply = match extract_flag(&mut args, "--apply") {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("ERROR: {}", e);
+                    return ExitCode::from(2);
+                }
+            };
             if args.len() != 3 {
                 usage();
                 return ExitCode::from(2);
@@ -307,5 +352,93 @@ fn main() -> ExitCode {
             usage();
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_opt_rejects_empty_known_flag_and_duplicates() {
+        let mut args = vec![
+            "check".into(),
+            "--log-file".into(),
+            "--manifest".into(),
+            "m.toml".into(),
+        ];
+        let err = extract_opt(&mut args, "--log-file").unwrap_err();
+        assert!(err.contains("missing value for --log-file"), "got: {}", err);
+
+        let mut args_empty = vec!["check".into(), "--manifest".into(), "".into()];
+        let err_empty = extract_opt(&mut args_empty, "--manifest").unwrap_err();
+        assert!(
+            err_empty.contains("missing value for --manifest"),
+            "got: {}",
+            err_empty
+        );
+
+        let mut args_dup = vec![
+            "check".into(),
+            "--manifest".into(),
+            "a.toml".into(),
+            "--manifest".into(),
+            "b.toml".into(),
+        ];
+        let err_dup = extract_opt(&mut args_dup, "--manifest").unwrap_err();
+        assert!(
+            err_dup.contains("duplicate option --manifest"),
+            "got: {}",
+            err_dup
+        );
+    }
+
+    #[test]
+    fn test_extract_flag_rejects_duplicate() {
+        let mut args = vec![
+            "gate1".into(),
+            "wt".into(),
+            "p.patch".into(),
+            "--apply".into(),
+            "--apply".into(),
+        ];
+        let err = extract_flag(&mut args, "--apply").unwrap_err();
+        assert!(err.contains("duplicate option --apply"), "got: {}", err);
+
+        let mut ok_args = vec![
+            "gate1".into(),
+            "wt".into(),
+            "p.patch".into(),
+            "--apply".into(),
+        ];
+        assert!(extract_flag(&mut ok_args, "--apply").unwrap());
+        assert_eq!(ok_args.len(), 3);
+    }
+
+    #[test]
+    fn test_validate_subcommand_opts_rejects_unsupported_flags() {
+        assert!(validate_subcommand_opts("check", 1, true, false).is_ok());
+        assert!(validate_subcommand_opts("check", 5, true, true).is_ok());
+
+        let err_manifest = validate_subcommand_opts("gate0", 3, true, false).unwrap_err();
+        assert!(
+            err_manifest.contains("--manifest is not supported"),
+            "got: {}",
+            err_manifest
+        );
+
+        let err_diag_npm = validate_subcommand_opts("check", 1, true, true).unwrap_err();
+        assert!(
+            err_diag_npm.contains("--diag-out is only supported"),
+            "got: {}",
+            err_diag_npm
+        );
+
+        let err_diag_gate4 = validate_subcommand_opts("gate4", 4, false, true).unwrap_err();
+        assert!(
+            err_diag_gate4.contains("--diag-out is only supported"),
+            "got: {}",
+            err_diag_gate4
+        );
     }
 }
