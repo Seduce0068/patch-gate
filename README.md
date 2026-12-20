@@ -83,6 +83,7 @@ patch-gate check --manifest patchsets/dsh-client-remote-connection/manifest.toml
 ```
 
 In `kind = "npm_dir"` mode, `patch-gate` runs fail-closed:
+
 1. **Gate 0**: Resolves `target_dir` (or `target_dir_fallback`) and verifies `package.json` exists and matches the required `pinned_sha256`.
 2. **Gate 3a**: Verifies SHA-256 of every `contract_test` / `protected_file` listed in `spec_file` before touching the target directory.
 3. **Gate 1**: Strictly applies `patch_file` (`git apply`), or confirms idempotency via reverse-check if already applied (`CONFLICT` exits `10`).
