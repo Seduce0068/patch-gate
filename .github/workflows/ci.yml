@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -30,8 +30,26 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check .rs file size (< 50,000 B)
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS= read -r -d '' f; do
+            case "$f" in *.pb.rs) continue ;; esac
+            size="$(wc -c < "$f" | tr -d '[:space:]')"
+            if [ "$size" -gt 49999 ]; then
+              echo "::error file=${f}::.rs ファイルサイズが上限 49999 B を超過しています (${size} B)"
+              failed=1
+            fi
+          done < <(git ls-files -z -- '*.rs')
+          if [ "$failed" -ne 0 ]; then exit 1; fi
+
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Clippy (deny prod unwrap/expect)
+        run: cargo clippy --locked --lib --bins -- -D clippy::unwrap_used -D clippy::expect_used
 
       - name: Unit & E2E tests
         run: cargo test --locked --verbose
@@ -86,3 +104,9 @@ jobs:
               node --check "$contract_file"
             done
           done
+
+  lint-gates:
+    if: github.event_name == 'pull_request'
+    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@88e1b25b9f89a88a53844e87c20e527bea98142a # v1
+    with:
+      mode: diff
