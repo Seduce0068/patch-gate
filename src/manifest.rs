@@ -519,25 +519,14 @@ pub fn gate0_verify_upstream(
             }
 
             if manifest.verify_signature {
-                let sig = Command::new("git")
-                    .current_dir(target_path)
-                    .args(["verify-commit", &expected])
-                    .output()
-                    .map_err(|e| format!("failed to execute git verify-commit: {}", e))?;
-                if !sig.status.success() {
-                    let err = String::from_utf8_lossy(&sig.stderr).trim().to_string();
-                    let msg = format!(
-                        "{}: git verify-commit {} failed ({})",
-                        manifest.upstream_name,
-                        expected,
-                        if err.is_empty() {
-                            "unsigned or untrusted commit"
-                        } else {
-                            &err
-                        }
-                    );
-                    logger.log(&format!("gate0: UPSTREAM_SIGNATURE_INVALID {}", msg));
-                    return Ok(GateOutcome::UpstreamSignatureInvalid(msg));
+                let outcome = verify_commit_signature(
+                    &manifest.upstream_name,
+                    target_path,
+                    &expected,
+                    logger,
+                )?;
+                if !matches!(outcome, GateOutcome::Pass) {
+                    return Ok(outcome);
                 }
                 logger.log("gate0: PASS git commit signature verified");
             }
@@ -619,6 +608,91 @@ pub fn gate0_verify_upstream(
             Ok(GateOutcome::Pass)
         }
     }
+}
+
+/// Programs git may consult while verifying a commit signature. Repo-controlled
+/// config must never be able to substitute them, so they are rejected when
+/// present and pinned to trusted defaults on the verification command line.
+const GPG_PROGRAM_KEYS: [&str; 3] = ["gpg.program", "gpg.x509.program", "gpg.ssh.program"];
+
+/// List `gpg.*program` overrides in the effective git config of `target_path`
+/// (local, global, system and included files), lowercased and deduplicated.
+fn configured_gpg_program_overrides(target_path: &Path) -> Result<Vec<String>, String> {
+    let out = Command::new("git")
+        .current_dir(target_path)
+        .args(["config", "--null", "--list"])
+        .output()
+        .map_err(|e| format!("failed to execute git config: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git config --list failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    let mut found = Vec::new();
+    for entry in out.stdout.split(|b| *b == 0) {
+        let key = entry.split(|b| *b == b'\n').next().unwrap_or(&[]);
+        let key = String::from_utf8_lossy(key).to_ascii_lowercase();
+        if GPG_PROGRAM_KEYS.contains(&key.as_str()) {
+            found.push(key);
+        }
+    }
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+/// Verify the signature of `expected` without trusting any program configured
+/// by the target repository. Returns `UpstreamSignatureInvalid` on rejection.
+fn verify_commit_signature(
+    upstream_name: &str,
+    target_path: &Path,
+    expected: &str,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    let overrides = configured_gpg_program_overrides(target_path)?;
+    if !overrides.is_empty() {
+        let msg = format!(
+            "{}: refusing to verify {} with configured gpg program override(s): {}",
+            upstream_name,
+            expected,
+            overrides.join(", ")
+        );
+        logger.log(&format!("gate0: UPSTREAM_SIGNATURE_INVALID {}", msg));
+        return Ok(GateOutcome::UpstreamSignatureInvalid(msg));
+    }
+
+    let sig = Command::new("git")
+        .current_dir(target_path)
+        .args([
+            "-c",
+            "gpg.program=gpg",
+            "-c",
+            "gpg.x509.program=gpgsm",
+            "-c",
+            "gpg.ssh.program=ssh-keygen",
+            "verify-commit",
+            expected,
+        ])
+        .output()
+        .map_err(|e| format!("failed to execute git verify-commit: {}", e))?;
+    if !sig.status.success() {
+        let err = String::from_utf8_lossy(&sig.stderr).trim().to_string();
+        let msg = format!(
+            "{}: git verify-commit {} failed ({})",
+            upstream_name,
+            expected,
+            if err.is_empty() {
+                "unsigned or untrusted commit"
+            } else {
+                &err
+            }
+        );
+        logger.log(&format!("gate0: UPSTREAM_SIGNATURE_INVALID {}", msg));
+        return Ok(GateOutcome::UpstreamSignatureInvalid(msg));
+    }
+    Ok(GateOutcome::Pass)
 }
 
 #[cfg(test)]
