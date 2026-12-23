@@ -32,20 +32,20 @@
 patch-gate hash-file <path>
 
 # Gate 0: manifest.toml の pinned_commit / 署名 / pinned_sha256 を検証
-patch-gate gate0 <manifest_file> <repo_or_archive_path> [--log-file <path>]
+patch-gate gate0 <manifest_file> <repo_or_archive_path> [--summary-json <json_path>] [--log-file <path>]
 
 # Gate 0 (必須) -> Gate 3a -> Gate 1 -> Gate 2 を一括検証（失敗時は診断バンドル出力可）
 patch-gate check <repo> <old_ref> <new_ref> <spec_file> \
-  --manifest <manifest_file> [--diag-out <md_path>] [--log-file <path>]
+  --manifest <manifest_file> [--diag-out <md_path>] [--summary-json <json_path>] [--log-file <path>]
 
 # Gate 1〜4 の個別実行
-patch-gate gate1 <worktree> <patch_file> [--apply] [--log-file <path>]
-patch-gate gate2 <repo> <old_ref> <new_ref> <file:sym1,sym2> [--log-file <path>]
-patch-gate gate3-hash <protected_file> <expected_sha256> [--log-file <path>]
-patch-gate gate4 <current_link> <new_target> <lock_file> [--log-file <path>]
+patch-gate gate1 <worktree> <patch_file> [--apply] [--summary-json <json_path>] [--log-file <path>]
+patch-gate gate2 <repo> <old_ref> <new_ref> <file:sym1,sym2> [--summary-json <json_path>] [--log-file <path>]
+patch-gate gate3-hash <protected_file> <expected_sha256> [--summary-json <json_path>] [--log-file <path>]
+patch-gate gate4 <current_link> <new_target> <lock_file> [--summary-json <json_path>] [--log-file <path>]
 
 # standalone manifest モード（npm_dir。v0.2.0+。詳細は後述の Standalone 節）
-patch-gate check --manifest <manifest_file> [--log-file <path>]
+patch-gate check --manifest <manifest_file> [--summary-json <json_path>] [--log-file <path>]
 
 # 修正提案バンドル（診断用 Markdown）の生成
 patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
@@ -91,17 +91,20 @@ In `kind = "npm_dir"` mode, `patch-gate` runs fail-closed:
 
 ## 機械可読サマリ出力（`--summary-json <path>`）
 
-`gate0` / `check` / `gate1` / `gate2` / `gate3-hash` / `gate4` は任意の `--summary-json <path>` を受け付け、終了コードと同一の判定結果を 1 行 JSON で出力します（外部クレート依存ゼロ・書き込み失敗時は終了コード `2` で Fail-Closed）。
+`gate0` / `check` / `gate1` / `gate2` / `gate3-hash` / `gate4` は任意の `--summary-json <path>` を受け付け、終了コードと同一の判定結果を 1 行 JSON で原子的に出力します（外部クレート依存ゼロ・Unix 権限 `0600`・symlink 出力先および symlink 親ディレクトリは事前検証で Fail-Closed 拒否）。
 
 ```json
 {"schema_version":"1","gate":"check","status":"fail","exit_code":13,"outcome":"PROTECTED_FILE_MODIFIED","summary":"...","diag_path":".gate-artifacts/prepare-fix.md"}
 ```
 
-- `diag_path` は `--diag-out <md_path>` が指定され、かつ実際に診断ファイルが生成された場合のみパス文字列を出力し、それ以外は `null` になります。
+- 早期エラー（終了コード `2`: 引数・manifest/spec 読込・Logger 初期化失敗等）でも、有効な `--summary-json` パスが指定されていれば `status: "error"`, `exit_code: 2` の JSON で既存ファイルを上書きします（前回の PASS 結果が stale として残るのを防ぎます）。
+- ゲート本体実行後に summary 書き込みが失敗した場合は、元のゲート判定を stdout/stderr へ出力したうえで書き込みエラーを表示し、終了コード `2` で終了します。
+- `diag_path` は `--diag-out <md_path>` が指定され、かつ**今回の実行で実際に診断ファイルが生成された場合**のみパス文字列を出力し、それ以外（PASS 時の前回ファイル残存を含む）は `null` になります。`--diag-out` / `--log-file` と `--summary-json` のパス衝突は実行前に拒否します。
+- `summary` は 1024 文字上限で切り詰めます。
 
 ## 外部 Readiness / Acceptance フック最小契約（組み込み側ガイド）
 
-`patch-gate` 本体は特定の監視・E2E ツールに依存しません。呼び出し側スクリプトや自社ハーネスからアプリ固有の受け入れテスト・Readiness 検証を接続する場合は、以下の最小プロトコルで外部コマンドを差し込むことを推奨します。
+`patch-gate` 本体は特定の監視・E2E ツールに依存せず、以下の環境変数読み取りや外部フック実行も実装していません（呼び出し側ラッパー・自社ハーネス向けの推奨プロトコル契約です）。アプリ固有の受け入れテスト・Readiness 検証を接続する場合は、以下の最小プロトコルで外部コマンドを差し込むことを推奨します。
 
 - **入力（環境変数）**: `TARGET_DIR`（対象ディレクトリまたは切替先）、`TARGET_REF`（対象 SHA / バージョン）、`DIAG_DIR`（失敗時の証跡出力先）。
 - **出力（終了コード）**: `0` = 合格、非 `0` またはタイムアウト超過 = 不合格（呼び出し側は昇格を中止または旧世代へロールバックし、`$DIAG_DIR` と stderr 末尾を診断バンドルへ添付）。
