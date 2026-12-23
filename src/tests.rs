@@ -231,6 +231,32 @@ fn test_gate2_watched_symbol_touched() {
 }
 
 #[test]
+fn test_gate2_added_line_starting_with_plus_plus_is_not_skipped_as_header() {
+    let dir = unique_tmp_dir("gate2-plusplus");
+    let (v1, _patch) = init_sample_repo(&dir);
+    let mut logger = Logger::new(None).unwrap();
+
+    fs::write(
+        dir.join("client.rs"),
+        "pub const DEFAULT_TIMEOUT_MS: u64 = 5000;\npub fn connect() -> u64 { DEFAULT_TIMEOUT_MS }\n++counter;\n",
+    )
+    .unwrap();
+    run_git(&dir, &["commit", "-aq", "-m", "append ++ line"]);
+    let v2 = run_git(&dir, &["rev-parse", "HEAD"]);
+
+    let watched = vec![WatchedFile {
+        file: "client.rs".to_string(),
+        symbols: vec!["counter".to_string()],
+    }];
+    assert_eq!(
+        gate2_watched_symbols(&dir, &v1, &v2, &watched, &mut logger).unwrap(),
+        GateOutcome::WatchedSymbolTouched(vec!["client.rs:counter".to_string()])
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_gate3_protected_file_tamper_detection() {
     let dir = unique_tmp_dir("gate3");
     let test_file = dir.join("contract_test.sh");
