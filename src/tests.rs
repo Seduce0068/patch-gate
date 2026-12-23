@@ -108,6 +108,54 @@ fn test_sha256_known_vector() {
 }
 
 #[test]
+fn test_sha256_file_known_vectors() {
+    // For size n the input is n bytes of `(0..n).map(|i| (i % 251) as u8)`. The
+    // digests below were produced independently of this crate:
+    //   for n in 0 1 55 56 57 63 64 65 127 128 191 8191 8192 8193 100000; do
+    //     python3 gen.py "$n" > "vec-$n.bin"; sha256sum "vec-$n.bin"
+    //   done
+    // where gen.py writes `bytes(i % 251 for i in range(int(sys.argv[1])))` to stdout.
+    #[rustfmt::skip]
+    const VECTORS: &[(usize, &str)] = &[
+        (0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        (1, "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"),
+        (55, "463eb28e72f82e0a96c0a4cc53690c571281131f672aa229e0d45ae59b598b59"),
+        (56, "da2ae4d6b36748f2a318f23e7ab1dfdf45acdc9d049bd80e59de82a60895f562"),
+        (57, "2fe741af801cc238602ac0ec6a7b0c3a8a87c7fc7d7f02a3fe03d1c12eac4d8f"),
+        (63, "29af2686fd53374a36b0846694cc342177e428d1647515f078784d69cdb9e488"),
+        (64, "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108"),
+        (65, "4bfd2c8b6f1eec7a2afeb48b934ee4b2694182027e6d0fc075074f2fabb31781"),
+        (127, "92ca0fa6651ee2f97b884b7246a562fa71250fedefe5ebf270d31c546bfea976"),
+        (128, "471fb943aa23c511f6f72f8d1652d9c880cfa392ad80503120547703e56a2be5"),
+        (191, "d280f473c251cb75c91880ea0eca2a2f1cda3152bef54a38c4a3aedad615c819"),
+        (8191, "a7ff4cc384f150c0763c051418a0084ded32bfa5863717ab5f35d3f43a5ffe1c"),
+        (8192, "25df2449b2e5a35fea14e02a7158e283801a1069c9f84631b9a9dacb2f809a7f"),
+        (8193, "7e3691790cd64b19d4edb1a80e988214515abeb53aa0f34ffbfe4b4bf405d120"),
+        (100000, "cd2df694e424bc7968cc37f47751019e5ca0cd1bdf2e479ea537c3a1c32ee1aa"),
+    ];
+    let dir = unique_tmp_dir("sha256-file-vectors");
+    let path = dir.join("vector.bin");
+    let mut failures = Vec::new();
+    for &(len, expected) in VECTORS {
+        let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        fs::write(&path, &data).unwrap();
+        let actual = sha256_file(&path).unwrap();
+        if actual != expected {
+            failures.push(format!(
+                "{} bytes: expected {}, got {}",
+                len, expected, actual
+            ));
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        failures.is_empty(),
+        "sha256_file mismatches: {:#?}",
+        failures
+    );
+}
+
+#[test]
 fn test_gate0_manifest_pin_and_signature_verification() {
     let dir = unique_tmp_dir("gate0");
     let (v1, _patch) = init_sample_repo(&dir);
