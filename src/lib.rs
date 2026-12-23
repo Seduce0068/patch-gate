@@ -358,8 +358,15 @@ pub fn gate2_watched_symbols(
         }
 
         let diff_text = String::from_utf8_lossy(&output.stdout);
+        let mut in_hunk = false;
         for line in diff_text.lines() {
-            if line.starts_with("+++") || line.starts_with("---") {
+            if line.starts_with("diff --git") {
+                in_hunk = false;
+                continue;
+            }
+            if line.starts_with("@@") {
+                in_hunk = true;
+            } else if !in_hunk && (line.starts_with("+++") || line.starts_with("---")) {
                 continue;
             }
             if line.starts_with('+') || line.starts_with('-') || line.starts_with("@@") {
