@@ -635,6 +635,68 @@ pub fn gate4_atomic_promote(
 
 /// Orchestrate Gate 0 (optional manifest pin/sig) -> Gate 3a (protected hashes)
 /// -> Gate 1 (strict apply) -> Gate 2 (watched symbols).
+/// Returns both the `GateOutcome` and the path of the diagnostic bundle only if
+/// this invocation actually generated one.
+pub fn run_spec_check_with_diag(
+    repo: &Path,
+    old_ref: &str,
+    new_ref: &str,
+    spec: &ParsedPatchSpec,
+    manifest_opt: Option<&Manifest>,
+    diagnostic_out: Option<&Path>,
+    logger: &mut Logger,
+) -> Result<(GateOutcome, Option<PathBuf>), String> {
+    if let Some(mf) = manifest_opt {
+        let g0 = gate0_verify_upstream(mf, repo, logger)?;
+        if g0 != GateOutcome::Pass {
+            let generated = if let Some(out) = diagnostic_out {
+                prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g0), out)?;
+                Some(out.to_path_buf())
+            } else {
+                None
+            };
+            return Ok((g0, generated));
+        }
+    }
+
+    let g3 = gate3_verify_protected_hashes(&spec.protected_files, logger)?;
+    if g3 != GateOutcome::Pass {
+        let generated = if let Some(out) = diagnostic_out {
+            prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g3), out)?;
+            Some(out.to_path_buf())
+        } else {
+            None
+        };
+        return Ok((g3, generated));
+    }
+
+    let g1 = gate1_strict_apply(repo, &spec.patch_file, false, logger)?;
+    if g1 != GateOutcome::Pass {
+        let generated = if let Some(out) = diagnostic_out {
+            prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g1), out)?;
+            Some(out.to_path_buf())
+        } else {
+            None
+        };
+        return Ok((g1, generated));
+    }
+
+    let g2 = gate2_watched_symbols(repo, old_ref, new_ref, &spec.watched_files, logger)?;
+    if g2 != GateOutcome::Pass {
+        let generated = if let Some(out) = diagnostic_out {
+            prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g2), out)?;
+            Some(out.to_path_buf())
+        } else {
+            None
+        };
+        return Ok((g2, generated));
+    }
+
+    Ok((GateOutcome::Pass, None))
+}
+
+/// Orchestrate Gate 0 (optional manifest pin/sig) -> Gate 3a (protected hashes)
+/// -> Gate 1 (strict apply) -> Gate 2 (watched symbols).
 pub fn run_spec_check(
     repo: &Path,
     old_ref: &str,
@@ -644,41 +706,16 @@ pub fn run_spec_check(
     diagnostic_out: Option<&Path>,
     logger: &mut Logger,
 ) -> Result<GateOutcome, String> {
-    if let Some(mf) = manifest_opt {
-        let g0 = gate0_verify_upstream(mf, repo, logger)?;
-        if g0 != GateOutcome::Pass {
-            if let Some(out) = diagnostic_out {
-                prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g0), out)?;
-            }
-            return Ok(g0);
-        }
-    }
-
-    let g3 = gate3_verify_protected_hashes(&spec.protected_files, logger)?;
-    if g3 != GateOutcome::Pass {
-        if let Some(out) = diagnostic_out {
-            prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g3), out)?;
-        }
-        return Ok(g3);
-    }
-
-    let g1 = gate1_strict_apply(repo, &spec.patch_file, false, logger)?;
-    if g1 != GateOutcome::Pass {
-        if let Some(out) = diagnostic_out {
-            prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g1), out)?;
-        }
-        return Ok(g1);
-    }
-
-    let g2 = gate2_watched_symbols(repo, old_ref, new_ref, &spec.watched_files, logger)?;
-    if g2 != GateOutcome::Pass {
-        if let Some(out) = diagnostic_out {
-            prepare_fix_bundle(repo, old_ref, new_ref, spec, &format!("{:?}", g2), out)?;
-        }
-        return Ok(g2);
-    }
-
-    Ok(GateOutcome::Pass)
+    run_spec_check_with_diag(
+        repo,
+        old_ref,
+        new_ref,
+        spec,
+        manifest_opt,
+        diagnostic_out,
+        logger,
+    )
+    .map(|(outcome, _)| outcome)
 }
 
 /// Orchestrate Gate 0 (npm_dir package presence/pin) -> Gate 3a (protected contract test hashes)
