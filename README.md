@@ -88,3 +88,20 @@ In `kind = "npm_dir"` mode, `patch-gate` runs fail-closed:
 2. **Gate 3a**: Verifies SHA-256 of every `contract_test` / `protected_file` listed in `spec_file` before touching the target directory.
 3. **Gate 1**: Strictly applies `patch_file` (`git apply`), or confirms idempotency via reverse-check if already applied (`CONFLICT` exits `10`).
 4. **Gate 3b**: Executes each `contract_test` with `test_runner` (default `node`) passing the resolved package directory as `argv[1]` (`COMMAND_FAILED` exits `14`).
+
+## 機械可読サマリ出力（`--summary-json <path>`）
+
+`gate0` / `check` / `gate1` / `gate2` / `gate3-hash` / `gate4` は任意の `--summary-json <path>` を受け付け、終了コードと同一の判定結果を 1 行 JSON で出力します（外部クレート依存ゼロ・書き込み失敗時は終了コード `2` で Fail-Closed）。
+
+```json
+{"schema_version":"1","gate":"check","status":"fail","exit_code":13,"outcome":"PROTECTED_FILE_MODIFIED","summary":"...","diag_path":".gate-artifacts/prepare-fix.md"}
+```
+
+- `diag_path` は `--diag-out <md_path>` が指定され、かつ実際に診断ファイルが生成された場合のみパス文字列を出力し、それ以外は `null` になります。
+
+## 外部 Readiness / Acceptance フック最小契約（組み込み側ガイド）
+
+`patch-gate` 本体は特定の監視・E2E ツールに依存しません。呼び出し側スクリプトや自社ハーネスからアプリ固有の受け入れテスト・Readiness 検証を接続する場合は、以下の最小プロトコルで外部コマンドを差し込むことを推奨します。
+
+- **入力（環境変数）**: `TARGET_DIR`（対象ディレクトリまたは切替先）、`TARGET_REF`（対象 SHA / バージョン）、`DIAG_DIR`（失敗時の証跡出力先）。
+- **出力（終了コード）**: `0` = 合格、非 `0` またはタイムアウト超過 = 不合格（呼び出し側は昇格を中止または旧世代へロールバックし、`$DIAG_DIR` と stderr 末尾を診断バンドルへ添付）。

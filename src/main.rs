@@ -8,6 +8,7 @@ use patch_gate::{
     ProtectedFileSpec, WatchedFile,
 };
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -15,18 +16,26 @@ fn usage() {
     eprintln!(
         "Usage:
   patch-gate hash-file <path>
-  patch-gate gate0 <manifest_file> <repo_or_archive_path> [--log-file <path>]
-  patch-gate check --manifest <manifest_file> [--log-file <path>]
-  patch-gate check <repo> <old_ref> <new_ref> <spec_file> --manifest <manifest_file> [--diag-out <md_path>] [--log-file <path>]
+  patch-gate gate0 <manifest_file> <repo_or_archive_path> [--summary-json <json_path>] [--log-file <path>]
+  patch-gate check --manifest <manifest_file> [--summary-json <json_path>] [--log-file <path>]
+  patch-gate check <repo> <old_ref> <new_ref> <spec_file> --manifest <manifest_file> [--diag-out <md_path>] [--summary-json <json_path>] [--log-file <path>]
   patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
-  patch-gate gate1 <worktree> <patch_file> [--apply] [--log-file <path>]
-  patch-gate gate2 <repo> <old_ref> <new_ref> <file:sym1,sym2> [--log-file <path>]
-  patch-gate gate3-hash <protected_file> <expected_sha256> [--log-file <path>]
-  patch-gate gate4 <current_link> <new_target> <lock_file> [--log-file <path>]"
+  patch-gate gate1 <worktree> <patch_file> [--apply] [--summary-json <json_path>] [--log-file <path>]
+  patch-gate gate2 <repo> <old_ref> <new_ref> <file:sym1,sym2> [--summary-json <json_path>] [--log-file <path>]
+  patch-gate gate3-hash <protected_file> <expected_sha256> [--summary-json <json_path>] [--log-file <path>]
+  patch-gate gate4 <current_link> <new_target> <lock_file> [--summary-json <json_path>] [--log-file <path>]"
     );
 }
 
-const KNOWN_FLAGS: &[&str] = &["--log-file", "--diag-out", "--manifest", "--apply"];
+const KNOWN_FLAGS: &[&str] = &[
+    "--log-file",
+    "--diag-out",
+    "--manifest",
+    "--apply",
+    "--summary-json",
+];
+
+const SUMMARY_JSON_SUBCMDS: &[&str] = &["gate0", "check", "gate1", "gate2", "gate3-hash", "gate4"];
 
 fn extract_opt(args: &mut Vec<String>, flag: &str) -> Result<Option<PathBuf>, String> {
     if let Some(pos) = args.iter().position(|a| a == flag) {
@@ -64,6 +73,7 @@ fn validate_subcommand_opts(
     positional_len: usize,
     has_manifest: bool,
     has_diag_out: bool,
+    has_summary_json: bool,
 ) -> Result<(), String> {
     if has_manifest && subcmd != "check" {
         return Err(format!(
@@ -76,10 +86,113 @@ fn validate_subcommand_opts(
                 .to_string(),
         );
     }
+    if has_summary_json && !SUMMARY_JSON_SUBCMDS.contains(&subcmd) {
+        return Err(format!(
+            "--summary-json is not supported for subcommand '{subcmd}'"
+        ));
+    }
     Ok(())
 }
 
-fn report(outcome: GateOutcome) -> ExitCode {
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn outcome_parts(outcome: &GateOutcome) -> (u8, &'static str, &'static str, String) {
+    match outcome {
+        GateOutcome::Pass => (0, "pass", "PASS", "PASS".to_string()),
+        GateOutcome::Conflict(msg) => (10, "fail", "CONFLICT", msg.clone()),
+        GateOutcome::AlreadyUpStreamedCandidate => (
+            11,
+            "fail",
+            "ALREADY_UPSTREAMED_CANDIDATE",
+            "ALREADY_UPSTREAMED_CANDIDATE".to_string(),
+        ),
+        GateOutcome::WatchedSymbolTouched(syms) => {
+            (12, "fail", "WATCHED_SYMBOL_TOUCHED", syms.join(", "))
+        }
+        GateOutcome::ProtectedFileModified(msg) => {
+            (13, "fail", "PROTECTED_FILE_MODIFIED", msg.clone())
+        }
+        GateOutcome::CommandFailed(msg) => (14, "fail", "COMMAND_FAILED", msg.clone()),
+        GateOutcome::ReadinessFailedRolledBack(msg) => {
+            (15, "fail", "READINESS_FAILED_ROLLED_BACK", msg.clone())
+        }
+        GateOutcome::LockBusy(msg) => (16, "fail", "LOCK_BUSY", msg.clone()),
+        GateOutcome::CrossDeviceLink(msg) => (17, "fail", "CROSS_DEVICE_LINK", msg.clone()),
+        GateOutcome::UpstreamPinMismatch(msg) => (18, "fail", "UPSTREAM_PIN_MISMATCH", msg.clone()),
+        GateOutcome::UpstreamSignatureInvalid(msg) => {
+            (19, "fail", "UPSTREAM_SIGNATURE_INVALID", msg.clone())
+        }
+    }
+}
+
+fn format_summary_json(gate: &str, outcome: &GateOutcome, diag_path: Option<&Path>) -> String {
+    let (code, status, outcome_name, summary) = outcome_parts(outcome);
+    let diag_json = match diag_path {
+        Some(p) => format!("\"{}\"", json_escape(&p.display().to_string())),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"schema_version\":\"1\",\"gate\":\"{}\",\"status\":\"{}\",\"exit_code\":{},\"outcome\":\"{}\",\"summary\":\"{}\",\"diag_path\":{}}}\n",
+        json_escape(gate),
+        status,
+        code,
+        outcome_name,
+        json_escape(&summary),
+        diag_json
+    )
+}
+
+fn write_summary_json(
+    path: &Path,
+    gate: &str,
+    outcome: &GateOutcome,
+    diag_out: Option<&Path>,
+) -> Result<(), String> {
+    let existing_diag = diag_out.filter(|p| p.exists());
+    let payload = format_summary_json(gate, outcome, existing_diag);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| {
+                format!(
+                    "failed to create parent dir for summary json {}: {}",
+                    path.display(),
+                    e
+                )
+            })?;
+        }
+    }
+    fs::write(path, payload)
+        .map_err(|e| format!("failed to write summary json {}: {}", path.display(), e))
+}
+
+fn report(
+    gate: &str,
+    outcome: GateOutcome,
+    summary_json: Option<&Path>,
+    diag_out: Option<&Path>,
+) -> ExitCode {
+    if let Some(summary_path) = summary_json {
+        if let Err(e) = write_summary_json(summary_path, gate, &outcome, diag_out) {
+            eprintln!("ERROR: {}", e);
+            return ExitCode::from(2);
+        }
+    }
     match outcome {
         GateOutcome::Pass => {
             println!("PASS");
@@ -151,6 +264,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let summary_json = match extract_opt(&mut args, "--summary-json") {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ERROR: {}", e);
+            return ExitCode::from(2);
+        }
+    };
     if args.is_empty() {
         usage();
         return ExitCode::from(2);
@@ -161,6 +281,7 @@ fn main() -> ExitCode {
         args.len(),
         manifest_opt.is_some(),
         diag_out.is_some(),
+        summary_json.is_some(),
     ) {
         eprintln!("ERROR: {}", e);
         return ExitCode::from(2);
@@ -187,7 +308,7 @@ fn main() -> ExitCode {
         },
         "gate0" if args.len() == 3 => match Manifest::load(Path::new(&args[1])) {
             Ok(mf) => match gate0_verify_upstream(&mf, Path::new(&args[2]), &mut logger) {
-                Ok(out) => report(out),
+                Ok(out) => report("gate0", out, summary_json.as_deref(), None),
                 Err(e) => {
                     eprintln!("ERROR: {}", e);
                     ExitCode::from(2)
@@ -205,7 +326,7 @@ fn main() -> ExitCode {
             };
             match Manifest::load(mp) {
                 Ok(mf) => match run_npm_dir_manifest_check(&mf, &mut logger) {
-                    Ok(out) => report(out),
+                    Ok(out) => report("check", out, summary_json.as_deref(), None),
                     Err(e) => {
                         eprintln!("ERROR: {}", e);
                         ExitCode::from(2)
@@ -239,7 +360,7 @@ fn main() -> ExitCode {
                     diag_out.as_deref(),
                     &mut logger,
                 ) {
-                    Ok(out) => report(out),
+                    Ok(out) => report("check", out, summary_json.as_deref(), diag_out.as_deref()),
                     Err(e) => {
                         eprintln!("ERROR: {}", e);
                         ExitCode::from(2)
@@ -287,7 +408,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             match gate1_strict_apply(Path::new(&args[1]), Path::new(&args[2]), apply, &mut logger) {
-                Ok(out) => report(out),
+                Ok(out) => report("gate1", out, summary_json.as_deref(), None),
                 Err(e) => {
                     eprintln!("ERROR: {}", e);
                     ExitCode::from(2)
@@ -317,7 +438,7 @@ fn main() -> ExitCode {
                 &watched,
                 &mut logger,
             ) {
-                Ok(out) => report(out),
+                Ok(out) => report("gate2", out, summary_json.as_deref(), None),
                 Err(e) => {
                     eprintln!("ERROR: {}", e);
                     ExitCode::from(2)
@@ -330,7 +451,7 @@ fn main() -> ExitCode {
                 sha256: args[2].clone(),
             }];
             match gate3_verify_protected_hashes(&specs, &mut logger) {
-                Ok(out) => report(out),
+                Ok(out) => report("gate3-hash", out, summary_json.as_deref(), None),
                 Err(e) => {
                     eprintln!("ERROR: {}", e);
                     ExitCode::from(2)
@@ -344,7 +465,7 @@ fn main() -> ExitCode {
             None,
             &mut logger,
         ) {
-            Ok(out) => report(out),
+            Ok(out) => report("gate4", out, summary_json.as_deref(), None),
             Err(e) => {
                 eprintln!("ERROR: {}", e);
                 ExitCode::from(2)
@@ -393,6 +514,19 @@ mod tests {
             "got: {}",
             err_dup
         );
+
+        let mut args_sum = vec![
+            "check".into(),
+            "--summary-json".into(),
+            "--log-file".into(),
+            "x.log".into(),
+        ];
+        let err_sum = extract_opt(&mut args_sum, "--summary-json").unwrap_err();
+        assert!(
+            err_sum.contains("missing value for --summary-json"),
+            "got: {}",
+            err_sum
+        );
     }
 
     #[test]
@@ -419,28 +553,79 @@ mod tests {
 
     #[test]
     fn test_validate_subcommand_opts_rejects_unsupported_flags() {
-        assert!(validate_subcommand_opts("check", 1, true, false).is_ok());
-        assert!(validate_subcommand_opts("check", 5, true, true).is_ok());
+        assert!(validate_subcommand_opts("check", 1, true, false, true).is_ok());
+        assert!(validate_subcommand_opts("check", 5, true, true, true).is_ok());
+        assert!(validate_subcommand_opts("gate3-hash", 3, false, false, true).is_ok());
 
-        let err_manifest = validate_subcommand_opts("gate0", 3, true, false).unwrap_err();
+        let err_manifest = validate_subcommand_opts("gate0", 3, true, false, false).unwrap_err();
         assert!(
             err_manifest.contains("--manifest is not supported"),
             "got: {}",
             err_manifest
         );
 
-        let err_diag_npm = validate_subcommand_opts("check", 1, true, true).unwrap_err();
+        let err_diag_npm = validate_subcommand_opts("check", 1, true, true, false).unwrap_err();
         assert!(
             err_diag_npm.contains("--diag-out is only supported"),
             "got: {}",
             err_diag_npm
         );
 
-        let err_diag_gate4 = validate_subcommand_opts("gate4", 4, false, true).unwrap_err();
+        let err_diag_gate4 = validate_subcommand_opts("gate4", 4, false, true, false).unwrap_err();
         assert!(
             err_diag_gate4.contains("--diag-out is only supported"),
             "got: {}",
             err_diag_gate4
         );
+
+        let err_sum_hash =
+            validate_subcommand_opts("hash-file", 2, false, false, true).unwrap_err();
+        assert!(
+            err_sum_hash.contains("--summary-json is not supported"),
+            "got: {}",
+            err_sum_hash
+        );
+
+        let err_sum_prep =
+            validate_subcommand_opts("prepare-fix", 7, false, false, true).unwrap_err();
+        assert!(
+            err_sum_prep.contains("--summary-json is not supported"),
+            "got: {}",
+            err_sum_prep
+        );
+    }
+
+    #[test]
+    fn test_json_escape_handles_special_and_control_chars() {
+        let raw = "a\"b\\c\nd\re\tf\u{0007}日本語";
+        assert_eq!(json_escape(raw), "a\\\"b\\\\c\\nd\\re\\tf\\u0007日本語");
+    }
+
+    #[test]
+    fn test_format_summary_json_pass_and_fail_with_diag() {
+        let pass_json = format_summary_json("check", &GateOutcome::Pass, None);
+        assert_eq!(
+            pass_json,
+            "{\"schema_version\":\"1\",\"gate\":\"check\",\"status\":\"pass\",\"exit_code\":0,\"outcome\":\"PASS\",\"summary\":\"PASS\",\"diag_path\":null}\n"
+        );
+
+        let fail_json = format_summary_json(
+            "check",
+            &GateOutcome::ProtectedFileModified("hash \"mismatch\"\nline2".to_string()),
+            Some(Path::new("diag/out.md")),
+        );
+        assert_eq!(
+            fail_json,
+            "{\"schema_version\":\"1\",\"gate\":\"check\",\"status\":\"fail\",\"exit_code\":13,\"outcome\":\"PROTECTED_FILE_MODIFIED\",\"summary\":\"hash \\\"mismatch\\\"\\nline2\",\"diag_path\":\"diag/out.md\"}\n"
+        );
+
+        let sym_json = format_summary_json(
+            "gate2",
+            &GateOutcome::WatchedSymbolTouched(vec!["foo".into(), "bar".into()]),
+            None,
+        );
+        assert!(sym_json.contains("\"exit_code\":12"));
+        assert!(sym_json.contains("\"outcome\":\"WATCHED_SYMBOL_TOUCHED\""));
+        assert!(sym_json.contains("\"summary\":\"foo, bar\""));
     }
 }
