@@ -235,8 +235,8 @@ spec PatchGatePipeline {
     (lock_held == true => stage == Gate4LockHeld)
     and (stage == Gate4LockHeld => lock_held == true)
   }
+}
 
-  verify {
-    values ExitCode = 0..19
-  }
+verify {
+  values ExitCode = 0..19
 }
