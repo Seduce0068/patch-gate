@@ -1,0 +1,242 @@
+fsl 5
+// Grounded in src/lib.rs and README.md.
+// Models Gate 0 -> Gate 3a -> Gate 1 -> Gate 2 -> Gate 4 fail-closed pipeline
+// with exclusive lock discipline, same-filesystem check, and readiness rollback.
+spec PatchGatePipeline {
+  number ExitCode
+
+  enum PipelineStage {
+    Init,
+    Gate0Passed,
+    Gate3aPassed,
+    Gate1Passed,
+    Gate2Passed,
+    Gate4LockHeld,
+    Promoted,
+    RolledBack,
+    HaltedFailClosed
+  }
+
+  enum ActiveGen {
+    OldGen, NewGen
+  }
+
+  state {
+    stage: PipelineStage,
+    active_gen: ActiveGen,
+    lock_held: Bool,
+    upstream_verified: Bool,
+    protected_verified: Bool,
+    patch_strict_ok: Bool,
+    watched_clear: Bool,
+    same_fs_verified: Bool,
+    readiness_ok: Bool,
+    exit_code: ExitCode
+  }
+
+  init {
+    stage = Init
+    active_gen = OldGen
+    lock_held = false
+    upstream_verified = false
+    protected_verified = false
+    patch_strict_ok = false
+    watched_clear = false
+    same_fs_verified = false
+    readiness_ok = false
+    exit_code = 0
+  }
+
+  @requirement("PG-1", "Gate 0: 上流 pin・署名検証に通過すると Gate0Passed へ遷移する")
+  action pass_gate0() {
+    requires stage == Init
+    stage = Gate0Passed
+    upstream_verified = true
+  }
+
+  @requirement("PG-2", "Gate 0: pin 不一致時は終了コード 18 で Fail-Closed 停止する")
+  action fail_gate0_pin() {
+    requires stage == Init
+    stage = HaltedFailClosed
+    exit_code = 18
+  }
+
+  @requirement("PG-3", "Gate 0: 署名不正時は終了コード 19 で Fail-Closed 停止する")
+  action fail_gate0_signature() {
+    requires stage == Init
+    stage = HaltedFailClosed
+    exit_code = 19
+  }
+
+  @requirement("PG-4", "Gate 3a: 保護ファイル SHA-256 一致で Gate3aPassed へ遷移する")
+  action pass_gate3a() {
+    requires stage == Gate0Passed
+    stage = Gate3aPassed
+    protected_verified = true
+  }
+
+  @requirement("PG-5", "Gate 3a: 保護ファイル改ざん時は終了コード 13 で停止する")
+  action fail_gate3a_protected() {
+    requires stage == Gate0Passed
+    stage = HaltedFailClosed
+    exit_code = 13
+  }
+
+  @requirement("PG-6", "Gate 1: 厳格 git apply --check 通過で Gate1Passed へ遷移する")
+  action pass_gate1() {
+    requires stage == Gate3aPassed
+    stage = Gate1Passed
+    patch_strict_ok = true
+  }
+
+  @requirement("PG-7", "Gate 1: 衝突時は終了コード 10 で Fail-Closed 停止する")
+  action fail_gate1_conflict() {
+    requires stage == Gate3aPassed
+    stage = HaltedFailClosed
+    exit_code = 10
+  }
+
+  @requirement("PG-8", "Gate 1: 上流取込済候補は終了コード 11 で停止し人間確認を要求する")
+  action fail_gate1_upstreamed() {
+    requires stage == Gate3aPassed
+    stage = HaltedFailClosed
+    exit_code = 11
+  }
+
+  @requirement("PG-9", "Gate 2: watched_symbols 非接触で Gate2Passed へ遷移する")
+  action pass_gate2() {
+    requires stage == Gate1Passed
+    stage = Gate2Passed
+    watched_clear = true
+  }
+
+  @requirement("PG-10", "Gate 2: watched_symbols 接触時は終了コード 12 で停止する")
+  action fail_gate2_watched() {
+    requires stage == Gate1Passed
+    stage = HaltedFailClosed
+    exit_code = 12
+  }
+
+  @requirement("PG-11", "Gate 4: 排他ロック取得に成功すると Gate4LockHeld へ遷移する")
+  action acquire_gate4_lock() {
+    requires stage == Gate2Passed
+    requires lock_held == false
+    stage = Gate4LockHeld
+    lock_held = true
+  }
+
+  @requirement("PG-12", "Gate 4: 排他ロック競合時は終了コード 16 で切替せず停止する")
+  action fail_gate4_lock_busy() {
+    requires stage == Gate2Passed
+    requires lock_held == false
+    stage = HaltedFailClosed
+    exit_code = 16
+  }
+
+  @requirement("PG-13", "Gate 4: 異ファイルシステム時はロック解放し終了コード 17 で停止する")
+  action fail_gate4_cross_device() {
+    requires stage == Gate4LockHeld
+    requires lock_held == true
+    stage = HaltedFailClosed
+    lock_held = false
+    exit_code = 17
+  }
+
+  @requirement("PG-14", "Gate 4: 同一 FS・原子的切替・readiness 通過で新世代へ昇格しロック解放する")
+  action promote_and_pass_readiness() {
+    requires stage == Gate4LockHeld
+    requires lock_held == true
+    same_fs_verified = true
+    readiness_ok = true
+    active_gen = NewGen
+    lock_held = false
+    stage = Promoted
+    exit_code = 0
+  }
+
+  @requirement("PG-15", "Gate 4: readiness 失敗時は旧世代へ自動ロールバックし終了コード 15・ロック解放")
+  action promote_and_rollback_readiness() {
+    requires stage == Gate4LockHeld
+    requires lock_held == true
+    same_fs_verified = true
+    readiness_ok = false
+    active_gen = OldGen
+    lock_held = false
+    stage = RolledBack
+    exit_code = 15
+  }
+
+  @requirement("PG-INV-1", "新世代への昇格は Promoted かつ readiness_ok かつ終了コード 0 のときのみ")
+  invariant NewGenOnlyWhenPromoted {
+    active_gen == NewGen => (
+      stage == Promoted
+      and readiness_ok == true
+      and exit_code == 0
+    )
+  }
+
+  @requirement("PG-INV-2", "Promoted は Gate 0/3a/1/2・同一 FS・readiness の全通過を必須とする")
+  invariant PromotedRequiresAllGates {
+    stage == Promoted => (
+      upstream_verified == true
+      and protected_verified == true
+      and patch_strict_ok == true
+      and watched_clear == true
+      and same_fs_verified == true
+      and readiness_ok == true
+      and active_gen == NewGen
+      and lock_held == false
+      and exit_code == 0
+    )
+  }
+
+  @requirement("PG-INV-3", "RolledBack は必ず旧世代へ復帰し終了コード 15・ロック解放となる")
+  invariant RolledBackRestoresOldGen {
+    stage == RolledBack => (
+      active_gen == OldGen
+      and readiness_ok == false
+      and same_fs_verified == true
+      and lock_held == false
+      and exit_code == 15
+    )
+  }
+
+  @requirement("PG-INV-4", "HaltedFailClosed は旧世代を維持し非ゼロ終了コード(>=10)・ロック解放で停止する")
+  invariant FailClosedKeepsOldGen {
+    stage == HaltedFailClosed => (
+      active_gen == OldGen
+      and readiness_ok == false
+      and lock_held == false
+      and exit_code >= 10
+    )
+  }
+
+  @requirement("PG-INV-5", "ゲート通過順序は Gate 0 -> 3a -> 1 -> 2 -> 4 の単調包含を満たす")
+  invariant GateOrderingMonotonic {
+    (protected_verified == true => upstream_verified == true)
+    and (patch_strict_ok == true => protected_verified == true)
+    and (watched_clear == true => patch_strict_ok == true)
+    and (same_fs_verified == true => watched_clear == true)
+    and (readiness_ok == true => (same_fs_verified == true and stage == Promoted))
+  }
+
+  @requirement("PG-INV-6", "各進行ステージは必須ゲート通過済みフラグと整合する")
+  invariant StageFlagConsistency {
+    (stage == Init => (upstream_verified == false and active_gen == OldGen and exit_code == 0))
+    and (stage == Gate0Passed => (upstream_verified == true and protected_verified == false and active_gen == OldGen and exit_code == 0))
+    and (stage == Gate3aPassed => (protected_verified == true and patch_strict_ok == false and active_gen == OldGen and exit_code == 0))
+    and (stage == Gate1Passed => (patch_strict_ok == true and watched_clear == false and active_gen == OldGen and exit_code == 0))
+    and (stage == Gate2Passed => (watched_clear == true and same_fs_verified == false and active_gen == OldGen and exit_code == 0))
+    and (stage == Gate4LockHeld => (watched_clear == true and same_fs_verified == false and active_gen == OldGen and exit_code == 0))
+  }
+
+  @requirement("PG-INV-7", "排他ロックは Gate4LockHeld 中のみ保持され終了状態でリークしない")
+  invariant LockDiscipline {
+    (lock_held == true => stage == Gate4LockHeld)
+    and (stage == Gate4LockHeld => lock_held == true)
+  }
+}
+
+verify {
+  values ExitCode = 0..19
+}
