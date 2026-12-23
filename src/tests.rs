@@ -26,6 +26,50 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+fn add_bogus_signature_commit(dir: &Path) -> String {
+    let raw = run_git(dir, &["cat-file", "commit", "HEAD"]);
+    let mut signed = String::new();
+    let mut body_started = false;
+    for line in raw.lines() {
+        if !body_started && line.is_empty() {
+            signed.push_str(
+                "gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE0123456789ABCDEF0123456789ABCDEF01234567\n =abcd\n -----END PGP SIGNATURE-----\n\n",
+            );
+            body_started = true;
+        } else {
+            signed.push_str(line);
+            signed.push('\n');
+        }
+    }
+    assert!(
+        body_started,
+        "commit object must have a header/body separator"
+    );
+
+    let mut child = Command::new("git")
+        .current_dir(dir)
+        .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(signed.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "git hash-object failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    run_git(dir, &["update-ref", "HEAD", &sha]);
+    sha
+}
+
 fn init_sample_repo(dir: &Path) -> (String, PathBuf) {
     run_git(dir, &["init", "-q"]);
     run_git(dir, &["config", "user.name", "Test"]);
@@ -784,6 +828,86 @@ fn test_npm_dir_build_cmd_failure_rolls_back_patch_for_clean_retry() {
         run_npm_dir_manifest_check(&mf, &mut logger).unwrap(),
         GateOutcome::Pass
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_gate0_rejects_repo_configured_gpg_programs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = unique_tmp_dir("gate0-gpg-program");
+    init_sample_repo(&dir);
+    let signed = add_bogus_signature_commit(&dir);
+    let mut logger = Logger::new(None).unwrap();
+
+    let marker = dir.join("fake-gpg-ran");
+    let fake_gpg = dir.join("fake-gpg");
+    fs::write(
+        &fake_gpg,
+        format!(
+            "#!/bin/sh\necho ran > \"{}\"\n\
+             echo '[GNUPG:] NEWSIG'\n\
+             echo '[GNUPG:] KEY_CONSIDERED 0123456789ABCDEF0123456789ABCDEF01234567 0'\n\
+             echo '[GNUPG:] SIG_ID abcdef 2026-01-01 1797954382'\n\
+             echo '[GNUPG:] GOODSIG 0123456789ABCDEF Fake User <fake@example.invalid>'\n\
+             echo '[GNUPG:] VALIDSIG 0123456789ABCDEF0123456789ABCDEF01234567 2026-01-01 1797954382 0 4 0 1 10 00 0123456789ABCDEF0123456789ABCDEF01234567'\n\
+             echo '[GNUPG:] TRUST_ULTIMATE 0 pgp'\n\
+             echo 'gpg: Good signature from \"Fake User\"'\n\
+             exit 0\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_gpg, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_arg = format!("gpg.program={}", fake_gpg.display());
+    let sanity = Command::new("git")
+        .current_dir(&dir)
+        .args(["-c", fake_arg.as_str(), "verify-commit", &signed])
+        .output()
+        .unwrap();
+    assert!(
+        sanity.status.success(),
+        "fake gpg should satisfy plain git verify-commit: {}",
+        String::from_utf8_lossy(&sanity.stderr)
+    );
+    assert!(
+        marker.exists(),
+        "fake gpg should have run for the sanity check"
+    );
+    fs::remove_file(&marker).unwrap();
+
+    let mf_path = dir.join("signed.toml");
+    fs::write(
+        &mf_path,
+        format!(
+            "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"git\"\npinned_commit = \"{}\"\nverify_signature = true\n",
+            signed
+        ),
+    )
+    .unwrap();
+    let mf = Manifest::load(&mf_path).unwrap();
+
+    for key in ["gpg.program", "gpg.x509.program", "gpg.ssh.program"] {
+        run_git(&dir, &["config", key, fake_gpg.to_str().unwrap()]);
+        match gate0_verify_upstream(&mf, &dir, &mut logger).unwrap() {
+            GateOutcome::UpstreamSignatureInvalid(msg) => {
+                assert!(msg.contains(key), "expected {} in message: {}", key, msg);
+            }
+            other => panic!(
+                "expected UpstreamSignatureInvalid for {}, got {:?}",
+                key, other
+            ),
+        }
+        assert!(
+            !marker.exists(),
+            "configured program for {} must never be executed",
+            key
+        );
+        run_git(&dir, &["config", "--unset", key]);
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
