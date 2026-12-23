@@ -1,0 +1,57 @@
+name: FSL Verify
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'specs/fsl/**'
+      - '.github/workflows/fsl-verify.yml'
+  pull_request:
+    paths:
+      - 'specs/fsl/**'
+      - '.github/workflows/fsl-verify.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fsl-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-fsl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install fslc 5.5.0
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          base="https://gitlab.com/api/v4/projects/fsl-lang%2Ffsl/packages/generic/fslc/v5.5.0"
+          curl -fsSL "$base/fslc-linux-x64" -o "$HOME/.local/bin/fslc"
+          curl -fsSL "$base/fslc-linux-x64.sha256" -o /tmp/fslc.sha256
+          expected="$(awk '{print $1}' /tmp/fslc.sha256)"
+          actual="$(sha256sum "$HOME/.local/bin/fslc" | awk '{print $1}')"
+          rm -f /tmp/fslc.sha256
+          [ "$expected" = "$actual" ] || { echo "SHA-256 mismatch for fslc" >&2; exit 1; }
+          chmod +x "$HOME/.local/bin/fslc"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/fslc" --version
+
+      - name: Verify FSL specs
+        run: |
+          set -euo pipefail
+          for f in specs/fsl/*.fsl; do
+            [ -f "$f" ] || continue
+            echo "=== check: $f ==="
+            fslc check "$f"
+            echo "=== verify (bounded): $f ==="
+            fslc verify --depth 8 --vacuity error "$f"
+            echo "=== verify (induction): $f ==="
+            fslc verify --engine induction "$f"
+          done
