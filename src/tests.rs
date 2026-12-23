@@ -323,6 +323,40 @@ fn test_gate2_watched_symbol_touched() {
 }
 
 #[test]
+fn test_gate2_missing_watch_path_fails_closed() {
+    let dir = unique_tmp_dir("gate2-missing-path");
+    let (v1, _patch) = init_sample_repo(&dir);
+    let mut logger = Logger::new(None).unwrap();
+
+    fs::write(dir.join("README.md"), "# docs\n").unwrap();
+    run_git(&dir, &["add", "README.md"]);
+    run_git(&dir, &["commit", "-q", "-m", "docs"]);
+    let v2 = run_git(&dir, &["rev-parse", "HEAD"]);
+
+    let missing = vec![WatchedFile {
+        file: "does-not-exist.rs".to_string(),
+        symbols: vec!["ANY".to_string()],
+    }];
+    let err = gate2_watched_symbols(&dir, &v1, &v2, &missing, &mut logger).unwrap_err();
+    assert!(
+        err.contains("does-not-exist.rs"),
+        "unexpected error: {}",
+        err
+    );
+
+    let one_sided = vec![WatchedFile {
+        file: "README.md".to_string(),
+        symbols: vec!["ANY".to_string()],
+    }];
+    assert_eq!(
+        gate2_watched_symbols(&dir, &v1, &v2, &one_sided, &mut logger).unwrap(),
+        GateOutcome::Pass
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_gate2_added_line_starting_with_plus_plus_is_not_skipped_as_header() {
     let dir = unique_tmp_dir("gate2-plusplus");
     let (v1, _patch) = init_sample_repo(&dir);

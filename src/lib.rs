@@ -337,6 +337,33 @@ pub fn gate2_watched_symbols(
     let range = format!("{}..{}", old_ref, new_ref);
 
     for wf in watched {
+        // INVARIANT: `git diff` exits 0 when the pathspec matches nothing, so a
+        // watched path missing from both ends of the range must fail closed.
+        let mut missing = Vec::new();
+        for git_ref in [old_ref, new_ref] {
+            let output = Command::new("git")
+                .current_dir(repo)
+                .args(["cat-file", "-e", &format!("{}:{}", git_ref, wf.file)])
+                .output()
+                .map_err(|e| format!("failed to execute git cat-file: {}", e))?;
+            if !output.status.success() {
+                missing.push(format!(
+                    "{}: {}",
+                    git_ref,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+        }
+        if missing.len() == 2 {
+            return Err(format!(
+                "watched file {} does not exist in {} or {}: {}",
+                wf.file,
+                old_ref,
+                new_ref,
+                missing.join("; ")
+            ));
+        }
+
         let output = Command::new("git")
             .current_dir(repo)
             .args([
