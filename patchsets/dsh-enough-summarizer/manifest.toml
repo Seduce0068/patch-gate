@@ -1,0 +1,12 @@
+schema_version = 1
+
+[upstream]
+name = "dsh-enough"
+kind = "npm_dir"
+pinned_sha256 = "74e9b791b0fe00eeaecce89ee5b5b4c09f1acc513ee4a46b9274ac80e0627c43"
+verify_signature = false
+target_dir = "$HOME/.dsh/plugins/dsh-enough"
+target_dir_fallback = "$HOME/.dsh/profiles/web/node_modules/dsh-enough"
+spec_file = "specs/0001-summarizer-model-fallback.spec"
+test_runner = "node"
+apply_patch = true
