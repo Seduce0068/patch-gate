@@ -69,7 +69,7 @@ try {
   const { DEFAULTS, loadConfig, saveConfig } = await import(pathToFileURL(configPath).href);
   const { summarizeEnough } = await import(pathToFileURL(summarizePath).href);
 
-  // 2. Config defaults, whitespace-only/null dropping, and trim + save/load persistence.
+  // 2. Config defaults, whitespace-only/null treated as unset, trim + save/load merge semantics.
   assert.equal(DEFAULTS.summaryProvider, '');
   assert.equal(DEFAULTS.summaryModel, '');
   assert.equal(DEFAULTS.fallbackSummaryProvider, '');
@@ -98,6 +98,10 @@ try {
   assert.equal(loaded.fallbackSummaryProvider, 'opencode-go-responses');
   assert.equal(loaded.fallbackSummaryModel, 'iceman-contributor-free');
 
+  // Upstream merge semantics: whitespace-only patch keys are ignored by sanitize and do not overwrite saved values.
+  saveConfig({ summaryProvider: '   ' });
+  assert.equal(loadConfig().summaryProvider, 'opendesign-go');
+
   // 3. Preferred summaryProvider/summaryModel overrides session model.
   {
     const { ctx, calls } = makeCtx(() => chunks([
@@ -114,6 +118,29 @@ try {
     assert.equal(res.provider, 'pref-p');
     assert.equal(res.model, 'pref-m');
     assert.equal(res.summary[0].text, 'Pinned summary');
+  }
+
+  // 3b. Partial provider/model pairs are ignored to prevent cross-provider mismatches.
+  {
+    const { ctx, calls } = makeCtx(() => chunks([
+      { type: 'text-delta', text: 'Routed after partial pair' },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]));
+    const res = await summarizeEnough(
+      ctx,
+      {
+        ...DEFAULTS,
+        summaryProvider: 'pref-only',
+        summaryModel: '',
+        fallbackSummaryProvider: '',
+        fallbackSummaryModel: 'fb-only',
+      },
+      makeInput(),
+      makeAgent(),
+    );
+    assert.deepEqual(calls, [{ provider: 'routed-p', model: 'routed-m' }]);
+    assert.equal(res.provider, 'routed-p');
+    assert.equal(res.model, 'routed-m');
   }
 
   // 4. Priority order + deduplication: empty text -> stream error -> fallback succeeds.
@@ -218,7 +245,7 @@ try {
     assert.equal(res.provider, 'fb-p');
   }
 
-  // 7. Pre-aborted signal aborts immediately with 0 stream calls.
+  // 7. Pre-aborted signal aborts immediately with 0 stream calls (both custom reason and undefined reason).
   {
     const controller = new AbortController();
     const reason = new Error('user cancelled');
@@ -234,6 +261,20 @@ try {
         controller.signal,
       ),
       (err) => err === reason && err.name === 'AbortError',
+    );
+    assert.equal(calls.length, 0);
+  }
+  {
+    const { ctx, calls } = makeCtx(() => chunks([{ type: 'text-delta', text: 'unused' }]));
+    await assert.rejects(
+      () => summarizeEnough(
+        ctx,
+        { ...DEFAULTS, summaryProvider: 'pref-p', summaryModel: 'pref-m' },
+        makeInput(),
+        makeAgent(),
+        { aborted: true, reason: undefined },
+      ),
+      (err) => err instanceof Error && err.name === 'AbortError' && /aborted/.test(err.message),
     );
     assert.equal(calls.length, 0);
   }
@@ -290,7 +331,7 @@ try {
     assert.equal(res.provider, 'opt-p');
   }
 
-  // 10. All candidates failing reports every tried pair, last error, and error.failures.
+  // 10. All candidates failing reports every tried pair, last error, and structured error.failures details.
   {
     const { ctx, calls } = makeCtx((req) => {
       if (req.model === 'pref-m') {
@@ -316,7 +357,18 @@ try {
       (err) => {
         assert.match(err.message, /pref-p\/pref-m, fb-p\/fb-m/);
         assert.match(err.message, /rate limit/);
-        assert.equal(err.failures.length, 2);
+        assert.deepEqual(err.failures, [
+          {
+            provider: 'pref-p',
+            model: 'pref-m',
+            detail: 'dsh-enough: handoff summarizer produced no text',
+          },
+          {
+            provider: 'fb-p',
+            model: 'fb-m',
+            detail: 'rate limit',
+          },
+        ]);
         return true;
       },
     );
