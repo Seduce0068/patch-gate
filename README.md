@@ -63,6 +63,7 @@ patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
 - `patchsets/dsh-client-remote-connection/`：CSP `worker-src 'self' blob:` 追加＋`SameSite=Lax` パッチ・Spec・Node.js 契約テスト
 - `patchsets/dsh-api-session-controller/`：displayhint キャッシュ・`applyListDelta` 降順維持・`listDelta` フォールバック用 Spec・Node.js 契約テスト（`src/` 3 ファイル差分を適用して再ビルドする運用）
 - `patchsets/dsh-acp-load-session/`：session/load 対応パッチ・Spec・Node.js 契約テスト
+- `patchsets/dsh-enough-summarizer/`：`dsh-enough` handoff summarizer のモデル固定（`summaryProvider`/`summaryModel`）およびフォールバック（`fallbackSummaryProvider`/`fallbackSummaryModel`）対応パッチ・Spec・Node.js 契約テスト。優先順位は「設定モデル → セッションモデル → フォールバックモデル」（プロバイダ・モデルはペア指定必須、片方のみは cross-provider 不整合防止のため無視）で、既存 settings UI / API 非公開のため `~/.dsh/enough/config.json`（またはプラグイン設定）に直接記述して利用します
 
 ## 開発・検証
 

@@ -1,0 +1,194 @@
+diff --git a/lib/config.js b/lib/config.js
+index 3f07ae9..d5260b3 100644
+--- a/lib/config.js
++++ b/lib/config.js
+@@ -40,6 +40,14 @@ export const DEFAULTS = Object.freeze({
+   handoffSpec: '',
+   /** max output tokens for one handoff brief */
+   summaryMaxTokens: 8000,
++  /** preferred summarizer provider; empty follows the session's routed provider */
++  summaryProvider: '',
++  /** preferred summarizer model; empty follows the session's routed model */
++  summaryModel: '',
++  /** fallback summarizer provider used when the preferred/session pair fails */
++  fallbackSummaryProvider: '',
++  /** fallback summarizer model used when the preferred/session pair fails */
++  fallbackSummaryModel: '',
+   /** files smaller than this are never indexed by context_index */
+   indexMinBytes: 24_000,
+   /** how many files one context_index scan may report */
+@@ -62,6 +70,13 @@ function readSaved() {
+   }
+ }
+ 
++const STRING_KEYS = [
++  'handoffSpec',
++  'summaryProvider',
++  'summaryModel',
++  'fallbackSummaryProvider',
++  'fallbackSummaryModel',
++]
+ const NUMERIC_KEYS = new Set(['summaryMaxTokens', 'indexMinBytes', 'indexMaxFiles'])
+ 
+ /**
+@@ -79,7 +94,9 @@ function sanitize(raw) {
+   if (Number.isFinite(raw.compactThresholdRatio) && raw.compactThresholdRatio >= 0 && raw.compactThresholdRatio < 1) {
+     out.compactThresholdRatio = raw.compactThresholdRatio
+   }
+-  if (typeof raw.handoffSpec === 'string' && raw.handoffSpec.trim()) out.handoffSpec = raw.handoffSpec.trim()
++  for (const key of STRING_KEYS) {
++    if (typeof raw[key] === 'string' && raw[key].trim()) out[key] = raw[key].trim()
++  }
+   for (const key of NUMERIC_KEYS) {
+     const value = raw[key]
+     if (Number.isFinite(value) && value > 0) out[key] = Math.floor(value)
+diff --git a/lib/summarize.js b/lib/summarize.js
+index d7073c0..d6db838 100644
+--- a/lib/summarize.js
++++ b/lib/summarize.js
+@@ -79,6 +79,37 @@ function finishFailure(reason) {
+   return null
+ }
+ 
++function abortReason(signal) {
++  if (signal?.reason !== undefined) return signal.reason
++  const error = new Error('dsh-enough: handoff summarization aborted')
++  error.name = 'AbortError'
++  return error
++}
++
++function summaryCandidates(config, agent) {
++  const routed = agent?.session?.requestHeader?.()?.config
++  const trimmed = (value) => (typeof value === 'string' ? value.trim() : '')
++  const candidates = []
++  const seen = new Set()
++  const add = (provider, model) => {
++    if (typeof provider !== 'string' || typeof model !== 'string') return
++    const p = provider.trim()
++    const m = model.trim()
++    if (!p || !m) return
++    const key = `${p}\0${m}`
++    if (seen.has(key)) return
++    seen.add(key)
++    candidates.push({ provider: p, model: m })
++  }
++  add(config?.summaryProvider, config?.summaryModel)
++  add(
++    trimmed(routed?.provider) || agent?.options?.provider,
++    trimmed(routed?.model) || agent?.options?.model,
++  )
++  add(config?.fallbackSummaryProvider, config?.fallbackSummaryModel)
++  return candidates
++}
++
+ /**
+  * Produce the handoff summary for a compaction span.
+  *
+@@ -86,11 +117,8 @@ function finishFailure(reason) {
+  * return: `{ summary: TextBlock[], rawOutput, llmStreamCall, provider, model, maxTokens }`.
+  */
+ export async function summarizeEnough(ctx, config, input, agent, signal) {
+-  const header = agent?.session?.requestHeader?.()
+-  const routed = header?.config
+-  const provider = (routed?.provider ?? '').length > 0 ? routed.provider : agent?.options?.provider
+-  const model = (routed?.model ?? '').length > 0 ? routed.model : agent?.options?.model
+-  if (!provider || !model) {
++  const candidates = summaryCandidates(config, agent)
++  if (candidates.length === 0) {
+     throw new Error('dsh-enough: no provider/model available for handoff summarization')
+   }
+ 
+@@ -107,33 +135,66 @@ export async function summarizeEnough(ctx, config, input, agent, signal) {
+     },
+   ]
+ 
+-  let text = ''
+-  let finish = null
+-  for await (const chunk of ctx.llm.stream({
+-    provider,
+-    model,
+-    messages,
+-    maxTokens,
+-    sessionId: agent.session.id,
+-    purpose: 'compaction',
+-    ...(signal ? { signal } : {}),
+-  })) {
+-    if (chunk?.type === 'text-delta') text += chunk.text ?? ''
+-    else if (chunk?.type === 'finish') finish = chunk.reason ?? null
++  const failures = []
++  for (const candidate of candidates) {
++    if (signal?.aborted) throw abortReason(signal)
++    let text = ''
++    let finish = null
++    try {
++      for await (const chunk of ctx.llm.stream({
++        provider: candidate.provider,
++        model: candidate.model,
++        messages,
++        maxTokens,
++        sessionId: agent.session.id,
++        purpose: 'compaction',
++        ...(signal ? { signal } : {}),
++      })) {
++        if (signal?.aborted) throw abortReason(signal)
++        if (chunk?.type === 'text-delta') text += chunk.text ?? ''
++        else if (chunk?.type === 'finish') finish = chunk.reason ?? null
++      }
++    } catch (error) {
++      if (signal?.aborted) throw abortReason(signal)
++      failures.push({
++        provider: candidate.provider,
++        model: candidate.model,
++        detail: error instanceof Error ? error.message : String(error),
++      })
++      continue
++    }
++    if (signal?.aborted) throw abortReason(signal)
++    const failure = finishFailure(finish)
++    if (failure) {
++      failures.push({ provider: candidate.provider, model: candidate.model, detail: failure })
++      continue
++    }
++    const trimmed = text.trim()
++    if (!trimmed) {
++      failures.push({
++        provider: candidate.provider,
++        model: candidate.model,
++        detail: 'dsh-enough: handoff summarizer produced no text',
++      })
++      continue
++    }
++
++    const summary = [{ type: 'text', text: trimmed }]
++    return {
++      summary,
++      rawOutput: summary,
++      llmStreamCall: true,
++      provider: candidate.provider,
++      model: candidate.model,
++      maxTokens,
++    }
+   }
+ 
+-  const failure = finishFailure(finish)
+-  if (failure) throw new Error(failure)
+-  const trimmed = text.trim()
+-  if (!trimmed) throw new Error('dsh-enough: handoff summarizer produced no text')
+-
+-  const summary = [{ type: 'text', text: trimmed }]
+-  return {
+-    summary,
+-    rawOutput: summary,
+-    llmStreamCall: true,
+-    provider,
+-    model,
+-    maxTokens,
+-  }
++  const tried = failures.map((f) => `${f.provider}/${f.model}`).join(', ')
++  const last = failures[failures.length - 1]
++  const error = new Error(
++    `dsh-enough: handoff summarization failed after trying ${tried}: ${last?.detail ?? 'unknown failure'}`,
++  )
++  error.failures = failures
++  throw error
+ }
