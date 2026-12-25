@@ -427,15 +427,31 @@ fn test_gate4_atomic_promote_lock_and_rollback() {
         GateOutcome::Pass
     );
     assert_eq!(fs::read_link(&current).unwrap(), rel_v1);
-    assert!(!lock.exists());
+    let probe = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock)
+        .unwrap();
+    probe.try_lock().unwrap();
+    drop(probe);
 
-    fs::write(&lock, "pid=999999\n").unwrap();
+    // An active OS flock held by another handle must return LockBusy.
+    let held = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)
+        .unwrap();
+    held.try_lock().unwrap();
     assert!(matches!(
         gate4_atomic_promote(&current, &rel_v2, &lock, Some(("true", &[])), &mut logger).unwrap(),
         GateOutcome::LockBusy(_)
     ));
-    fs::remove_file(&lock).unwrap();
+    drop(held);
 
+    // A stale lock file left behind without an active flock (e.g. after SIGKILL) must recover.
+    fs::write(&lock, "pid=999999\n").unwrap();
     assert_eq!(
         gate4_atomic_promote(&current, &rel_v2, &lock, Some(("true", &[])), &mut logger).unwrap(),
         GateOutcome::Pass

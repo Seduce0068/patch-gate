@@ -9,10 +9,17 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{self as unix_fs, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Default timeout for Gate 3 command execution (build / contract tests).
+pub const DEFAULT_GATE3_COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Default timeout for Gate 4 readiness check execution.
+pub const DEFAULT_GATE4_READINESS_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateOutcome {
@@ -89,12 +96,78 @@ impl Logger {
 }
 
 struct LockGuard {
-    path: PathBuf,
+    file: fs::File,
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let _ = self.file.unlock();
+    }
+}
+
+enum CommandRunResult {
+    Exited(std::process::Output),
+    TimedOut,
+}
+
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Result<CommandRunResult, std::io::Error> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout_pipe {
+            let _ = std::io::Read::read_to_end(&mut out, &mut buf);
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut err) = stderr_pipe {
+            let _ = std::io::Read::read_to_end(&mut err, &mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let poll_interval = Duration::from_millis(10);
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = stdout_thread.join().unwrap_or_default();
+                let stderr = stderr_thread.join().unwrap_or_default();
+                return Ok(CommandRunResult::Exited(std::process::Output {
+                    status,
+                    stdout,
+                    stderr,
+                }));
+            }
+            Ok(None) => {
+                let elapsed = start.elapsed();
+                if elapsed >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(CommandRunResult::TimedOut);
+                }
+                let remaining = timeout.saturating_sub(elapsed);
+                std::thread::sleep(poll_interval.min(remaining));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        }
     }
 }
 
@@ -440,38 +513,90 @@ pub fn gate3_verify_protected_hashes(
     Ok(GateOutcome::Pass)
 }
 
-/// Gate 3b: Run a build, contract test, or regression command inside sandbox/worktree.
+/// Gate 3b: Run a build, contract test, or regression command inside sandbox/worktree
+/// with [`DEFAULT_GATE3_COMMAND_TIMEOUT`].
 pub fn gate3_run_command(
     worktree: &Path,
     program: &str,
     args: &[&str],
     logger: &mut Logger,
 ) -> Result<GateOutcome, String> {
-    let output = Command::new(program)
-        .current_dir(worktree)
-        .args(args)
-        .output()
-        .map_err(|e| format!("failed to run {}: {}", program, e))?;
+    gate3_run_command_with_timeout(
+        worktree,
+        program,
+        args,
+        DEFAULT_GATE3_COMMAND_TIMEOUT,
+        logger,
+    )
+}
 
-    if output.status.success() {
-        logger.log(&format!("gate3: PASS command {} {:?}", program, args));
-        Ok(GateOutcome::Pass)
-    } else {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let detail = if !err.is_empty() { err } else { out };
-        logger.log(&format!("gate3: COMMAND_FAILED {} -> {}", program, detail));
-        Ok(GateOutcome::CommandFailed(detail))
+/// Gate 3b: Run a build, contract test, or regression command inside sandbox/worktree
+/// with an explicit timeout. Exceeding the timeout kills and reaps the child process
+/// and returns [`GateOutcome::CommandFailed`].
+pub fn gate3_run_command_with_timeout(
+    worktree: &Path,
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(worktree).args(args);
+    match run_command_with_timeout(&mut cmd, timeout)
+        .map_err(|e| format!("failed to run {}: {}", program, e))?
+    {
+        CommandRunResult::Exited(output) => {
+            if output.status.success() {
+                logger.log(&format!("gate3: PASS command {} {:?}", program, args));
+                Ok(GateOutcome::Pass)
+            } else {
+                let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                let detail = if !err.is_empty() { err } else { out };
+                logger.log(&format!("gate3: COMMAND_FAILED {} -> {}", program, detail));
+                Ok(GateOutcome::CommandFailed(detail))
+            }
+        }
+        CommandRunResult::TimedOut => {
+            let detail = format!(
+                "command `{}` timed out after {}ms",
+                program,
+                timeout.as_millis()
+            );
+            logger.log(&format!("gate3: COMMAND_TIMED_OUT {}", detail));
+            Ok(GateOutcome::CommandFailed(detail))
+        }
     }
 }
 
-/// Gate 4: Exclusive lock + same-filesystem check (`st_dev`) + atomic symlink swap (`rename(2)`),
-/// rolling back on readiness check failure.
+/// Gate 4: Exclusive OS file lock (`flock`) + same-filesystem check (`st_dev`) + atomic symlink
+/// swap (`rename(2)`), rolling back on readiness check failure or timeout
+/// ([`DEFAULT_GATE4_READINESS_TIMEOUT`]).
 pub fn gate4_atomic_promote(
     current_link: &Path,
     new_target: &Path,
     lock_file: &Path,
     readiness: Option<(&str, &[&str])>,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    gate4_atomic_promote_with_timeout(
+        current_link,
+        new_target,
+        lock_file,
+        readiness,
+        DEFAULT_GATE4_READINESS_TIMEOUT,
+        logger,
+    )
+}
+
+/// Gate 4: Exclusive OS file lock (`flock`) + same-filesystem check (`st_dev`) + atomic symlink
+/// swap (`rename(2)`), rolling back on readiness check failure or timeout.
+pub fn gate4_atomic_promote_with_timeout(
+    current_link: &Path,
+    new_target: &Path,
+    lock_file: &Path,
+    readiness: Option<(&str, &[&str])>,
+    readiness_timeout: Duration,
     logger: &mut Logger,
 ) -> Result<GateOutcome, String> {
     let raw_parent = current_link
@@ -491,30 +616,47 @@ pub fn gate4_atomic_promote(
                 .map_err(|e| format!("failed to create lock parent {}: {}", lp.display(), e))?;
         }
     }
-    let _lock = match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(lock_file)
-    {
-        Ok(mut f) => {
-            let _ = writeln!(f, "pid={}", std::process::id());
-            LockGuard {
-                path: lock_file.to_path_buf(),
-            }
+    if let Ok(meta) = fs::symlink_metadata(lock_file) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to use symlink lock file {} (fail-closed)",
+                lock_file.display()
+            ));
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let msg = format!("lock file already exists: {}", lock_file.display());
+        if meta.is_dir() {
+            return Err(format!(
+                "refusing to use directory as lock file {} (fail-closed)",
+                lock_file.display()
+            ));
+        }
+    }
+    let mut lock_handle = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_file)
+        .map_err(|e| format!("failed to open lock {}: {}", lock_file.display(), e))?;
+    match lock_handle.try_lock() {
+        Ok(()) => {
+            let _ = lock_handle.set_len(0);
+            let _ = writeln!(lock_handle, "pid={}", std::process::id());
+        }
+        Err(fs::TryLockError::WouldBlock) => {
+            let msg = format!(
+                "lock file is held by another process: {}",
+                lock_file.display()
+            );
             logger.log(&format!("gate4: LOCK_BUSY {}", msg));
             return Ok(GateOutcome::LockBusy(msg));
         }
-        Err(e) => {
-            return Err(format!(
-                "failed to create lock {}: {}",
-                lock_file.display(),
-                e
-            ))
+        Err(fs::TryLockError::Error(e)) => {
+            return Err(format!("failed to lock {}: {}", lock_file.display(), e));
         }
-    };
+    }
+    // INVARIANT: Keep the lock file on disk instead of unlinking on drop to avoid
+    // the classic flock+unlink inode race; the OS releases the flock on close/SIGKILL.
+    let _lock = LockGuard { file: lock_handle };
 
     let parent_dev = fs::metadata(parent)
         .map_err(|e| format!("stat parent failed: {}", e))?
@@ -582,21 +724,27 @@ pub fn gate4_atomic_promote(
     ));
 
     if let Some((prog, args)) = readiness {
-        let hc = Command::new(prog).args(args).output();
-        let ok = hc.as_ref().map(|o| o.status.success()).unwrap_or(false);
-        if !ok {
-            let reason = match hc {
-                Ok(o) => {
-                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                    let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                    if !err.is_empty() {
-                        err
-                    } else {
-                        out
-                    }
-                }
-                Err(e) => e.to_string(),
-            };
+        let mut cmd = Command::new(prog);
+        cmd.args(args);
+        let failure_reason = match run_command_with_timeout(&mut cmd, readiness_timeout) {
+            Ok(CommandRunResult::Exited(o)) if o.status.success() => None,
+            Ok(CommandRunResult::Exited(o)) => {
+                let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                Some(if !err.is_empty() { err } else { out })
+            }
+            Ok(CommandRunResult::TimedOut) => {
+                let reason = format!(
+                    "readiness command `{}` timed out after {}ms",
+                    prog,
+                    readiness_timeout.as_millis()
+                );
+                logger.log(&format!("gate4: READINESS_TIMED_OUT {}", reason));
+                Some(reason)
+            }
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(reason) = failure_reason {
             if let Some(prev) = prev_target {
                 let rb_seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
                 let rb_tmp =
@@ -878,12 +1026,10 @@ pub fn run_npm_dir_manifest_check(
             test_path.display(),
             target_dir.display()
         ));
-        let out = match Command::new(runner)
-            .arg(test_path)
-            .arg(&target_dir)
-            .output()
-        {
-            Ok(o) => o,
+        let mut cmd = Command::new(runner);
+        cmd.arg(test_path).arg(&target_dir);
+        let run_res = match run_command_with_timeout(&mut cmd, DEFAULT_GATE3_COMMAND_TIMEOUT) {
+            Ok(r) => r,
             Err(e) => {
                 let base = format!("failed to run contract test runner '{}': {}", runner, e);
                 if newly_applied && manifest.apply_patch {
@@ -894,21 +1040,31 @@ pub fn run_npm_dir_manifest_check(
                 return Err(base);
             }
         };
-        if !out.status.success() {
+        let fail_msg = match run_res {
+            CommandRunResult::Exited(out) if out.status.success() => None,
+            CommandRunResult::Exited(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let detail = if !stderr.is_empty() { stderr } else { stdout };
+                Some(format!(
+                    "contract test {} failed (exit={:?}): {}",
+                    test_path.display(),
+                    out.status.code(),
+                    detail
+                ))
+            }
+            CommandRunResult::TimedOut => Some(format!(
+                "contract test {} timed out after {}ms",
+                test_path.display(),
+                DEFAULT_GATE3_COMMAND_TIMEOUT.as_millis()
+            )),
+        };
+        if let Some(msg) = fail_msg {
             let rb_res = if newly_applied && manifest.apply_patch {
                 rollback_patch(logger, "contract_test", build_ran)
             } else {
                 Ok(())
             };
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let detail = if !stderr.is_empty() { stderr } else { stdout };
-            let msg = format!(
-                "contract test {} failed (exit={:?}): {}",
-                test_path.display(),
-                out.status.code(),
-                detail
-            );
             logger.log(&format!("gate3: COMMAND_FAILED {}", msg));
             if let Err(rb_err) = rb_res {
                 return Err(format!(
