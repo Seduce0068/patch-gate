@@ -1,0 +1,24 @@
+gate3_hash_pass:
+  process_exit_code: 0
+  summary_status: "pass"
+  summary_exit_code: 0
+  schema_version: "1"
+  gate: "gate3-hash"
+  outcome: "PASS"
+  diag_path_is_null: true
+gate3_hash_mismatch:
+  process_exit_code: 13
+  summary_status: "fail"
+  summary_exit_code: 13
+  schema_version: "1"
+  gate: "gate3-hash"
+  outcome: "PROTECTED_FILE_MODIFIED"
+  diag_path_is_null: true
+check_missing_manifest:
+  process_exit_code: 2
+  summary_status: "error"
+  summary_exit_code: 2
+  schema_version: "1"
+  gate: "check"
+  outcome: "ERROR"
+  diag_path_is_null: true

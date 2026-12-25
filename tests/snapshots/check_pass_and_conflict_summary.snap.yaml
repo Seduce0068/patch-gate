@@ -1,0 +1,17 @@
+check_pass:
+  process_exit_code: 0
+  summary_status: "pass"
+  summary_exit_code: 0
+  schema_version: "1"
+  gate: "check"
+  outcome: "PASS"
+  diag_path_is_null: true
+check_conflict_fail:
+  process_exit_code: 18
+  summary_status: "fail"
+  summary_exit_code: 18
+  schema_version: "1"
+  gate: "check"
+  outcome: "UPSTREAM_PIN_MISMATCH"
+  diag_path_is_null: false
+  diag_path: "<TMP_DIR>/diag-fail.md"
