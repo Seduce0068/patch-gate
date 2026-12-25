@@ -22,10 +22,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pinned Rust toolchain
+      - name: Install stable Rust toolchain
         run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
-          rustup default 1.100.1
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
 
       - name: Check formatting
         run: cargo fmt --all -- --check
