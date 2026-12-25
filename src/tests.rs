@@ -963,6 +963,7 @@ fn test_gate0_rejects_repo_configured_gpg_programs() {
              echo '[GNUPG:] VALIDSIG 0123456789ABCDEF0123456789ABCDEF01234567 2026-01-01 1797954382 0 4 0 1 10 00 0123456789ABCDEF0123456789ABCDEF01234567'\n\
              echo '[GNUPG:] TRUST_ULTIMATE 0 pgp'\n\
              echo 'gpg: Good signature from \"Fake User\"'\n\
+             cat >/dev/null\n\
              exit 0\n",
             marker.display()
         ),

@@ -6,7 +6,7 @@ check_pass:
   gate: "check"
   outcome: "PASS"
   diag_path_is_null: true
-check_conflict_fail:
+check_upstream_pin_mismatch_fail:
   process_exit_code: 18
   summary_status: "fail"
   summary_exit_code: 18
