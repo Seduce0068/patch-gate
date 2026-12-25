@@ -19,9 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static SUMMARY_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const MAX_SUMMARY_CHARS: usize = 1024;
 
-fn usage() {
-    eprintln!(
-        "Usage:
+const USAGE: &str = "Usage:
   patch-gate hash-file <path>
   patch-gate gate0 <manifest_file> <repo_or_archive_path> [--summary-json <json_path>] [--log-file <path>]
   patch-gate check --manifest <manifest_file> [--summary-json <json_path>] [--log-file <path>]
@@ -30,8 +28,12 @@ fn usage() {
   patch-gate gate1 <worktree> <patch_file> [--apply] [--summary-json <json_path>] [--log-file <path>]
   patch-gate gate2 <repo> <old_ref> <new_ref> <file:sym1,sym2> [--summary-json <json_path>] [--log-file <path>]
   patch-gate gate3-hash <protected_file> <expected_sha256> [--summary-json <json_path>] [--log-file <path>]
-  patch-gate gate4 <current_link> <new_target> <lock_file> [--summary-json <json_path>] [--log-file <path>]"
-    );
+  patch-gate gate4 <current_link> <new_target> <lock_file> [--summary-json <json_path>] [--log-file <path>]
+  patch-gate -h | --help | help
+  patch-gate -V | --version";
+
+fn usage() {
+    eprintln!("{USAGE}");
 }
 
 const KNOWN_FLAGS: &[&str] = &[
@@ -496,6 +498,19 @@ fn report(
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
+    if args.len() == 1 {
+        match args[0].as_str() {
+            "-h" | "--help" | "help" => {
+                println!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "-V" | "--version" => {
+                println!("patch-gate {}", env!("CARGO_PKG_VERSION"));
+                return ExitCode::SUCCESS;
+            }
+            _ => {}
+        }
+    }
     let summary_json = match extract_opt(&mut args, "--summary-json") {
         Ok(v) => v,
         Err(e) => {
