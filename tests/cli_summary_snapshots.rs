@@ -63,6 +63,18 @@ impl Drop for TempDir {
 }
 
 fn isolate_git_env(cmd: &mut Command) {
+    cmd.env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    for (key, _) in std::env::vars_os() {
+        if let Some(key) = key.to_str() {
+            if key.starts_with("GIT_CONFIG_KEY_") || key.starts_with("GIT_CONFIG_VALUE_") {
+                cmd.env_remove(key);
+            }
+        }
+    }
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1");
@@ -224,6 +236,9 @@ impl<'a> JsonParser<'a> {
         self.rest = &self.rest[token_len..];
         let digits = token.strip_prefix('-').unwrap_or(token);
         if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(format!("invalid JSON integer literal '{token}'"));
+        }
+        if digits.len() > 1 && digits.starts_with('0') {
             return Err(format!("invalid JSON integer literal '{token}'"));
         }
         token
@@ -740,6 +755,11 @@ fn summary_json_parser_rejects_missing_or_malformed_required_fields() {
         r#"{"schema_version":"1","gate":"check","status":"pass","exit_code":0,"outcome":"PASS","diag_path":null"#,
         r#"{"schema_version":"1","gate":"check","status":"unterminated,"exit_code":0,"outcome":"PASS","diag_path":null}"#,
         r#"{"schema_version":"1","gate":"check","status":"pass","status":"fail","exit_code":0,"outcome":"PASS","diag_path":null}"#,
+        // Leading zeros are not valid JSON integers.
+        r#"{"schema_version":"1","gate":"check","status":"pass","exit_code":01,"outcome":"PASS","diag_path":null}"#,
+        r#"{"schema_version":"1","gate":"check","status":"pass","exit_code":00,"outcome":"PASS","diag_path":null}"#,
+        r#"{"schema_version":"1","gate":"check","status":"pass","exit_code":-00,"outcome":"PASS","diag_path":null}"#,
+        r#"{"schema_version":"1","gate":"check","status":"pass","exit_code":-01,"outcome":"PASS","diag_path":null}"#,
     ];
     for json in malformed {
         assert!(
