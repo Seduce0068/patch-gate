@@ -64,6 +64,7 @@ patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
 - `patchsets/dsh-api-session-controller/`：displayhint キャッシュ・`applyListDelta` 降順維持・`listDelta` フォールバック用 Spec・Node.js 契約テスト（`src/` 3 ファイル差分を適用して再ビルドする運用）
 - `patchsets/dsh-acp-load-session/`：session/load 対応パッチ・Spec・Node.js 契約テスト
 - `patchsets/dsh-enough-summarizer/`：`dsh-enough` handoff summarizer のモデル固定（`summaryProvider`/`summaryModel`）およびフォールバック（`fallbackSummaryProvider`/`fallbackSummaryModel`）対応パッチ・Spec・Node.js 契約テスト。優先順位は「設定モデル → セッションモデル → フォールバックモデル」（プロバイダ・モデルはペア指定必須、片方のみは cross-provider 不整合防止のため無視）で、既存 settings UI / API 非公開のため `~/.dsh/enough/config.json`（またはプラグイン設定）に直接記述して利用します
+- `patchsets/pstack-statechart-latest/`（`kind = "git"`）：`cursor/plugins/pstack` の `statechart` スキルを最新安定版（Lean `v4.37.1`・TLA+ `v1.8.0`）へ更新するパッチ（上流テスト・corpus golden・`harness/pstack/claude-code` 生成ミラーを含む）・Spec・Node.js 契約テスト。`git` 向けパッチセットは対象クローンに対して `git apply --check` と `node patchsets/pstack-statechart-latest/tests/contract/0001_statechart_latest_stable_contract.mjs <repo_dir>` で検証します
 
 ## 開発・検証
 
