@@ -1,0 +1,57 @@
+diff --git a/pstack/skills/statechart/scripts/lean/ir.ts b/pstack/skills/statechart/scripts/lean/ir.ts
+index 8fb9e1c..16e5c96 100644
+--- a/pstack/skills/statechart/scripts/lean/ir.ts
++++ b/pstack/skills/statechart/scripts/lean/ir.ts
+@@ -1,5 +1,5 @@
+ export const FORMAT_VERSION = 1 as const;
+-export const SUPPORTED_LEAN = "v4.34.1" as const;
++export const SUPPORTED_LEAN = "v4.37.1" as const;
+ export const STANDARD_AXIOMS = ["propext", "Classical.choice", "Quot.sound"] as const;
+ export const COMPILER_AXIOMS = [
+   "Lean.ofReduceBool",
+diff --git a/pstack/skills/statechart/scripts/lean/toolchain.ts b/pstack/skills/statechart/scripts/lean/toolchain.ts
+index 509cf3e..3e3ea6c 100644
+--- a/pstack/skills/statechart/scripts/lean/toolchain.ts
++++ b/pstack/skills/statechart/scripts/lean/toolchain.ts
+@@ -12,20 +12,20 @@ export const SUPPORTED_RELEASES: Readonly<Record<string, LeanRelease>> = {
+     version: SUPPORTED_LEAN,
+     assets: {
+       darwin_aarch64: {
+-        filename: "lean-4.34.1-darwin_aarch64.zip",
+-        sha256: "9019fcd34e93fddf0ecf9d40d28f05a86ba563ac3b701a9c5116ce1c96379360",
++        filename: "lean-4.37.1-darwin_aarch64.zip",
++        sha256: "9a8b6e4ada5a92736a48dbb841fe7ce8a87a716adaa1b55cf84734e6c73f409d",
+       },
+       darwin_x86_64: {
+-        filename: "lean-4.34.1-darwin.zip",
+-        sha256: "60b45c76003a4561fb66d7ec2003569006d255d2860179445e56d3e2a029090e",
++        filename: "lean-4.37.1-darwin.zip",
++        sha256: "eca187bcedcdd372d6c675cda394c6005b36194c7bcc3e4ecd5799b308e7f156",
+       },
+       linux_x86_64: {
+-        filename: "lean-4.34.1-linux.zip",
+-        sha256: "3013aba02bb8bf31b1cf8c9d956d60fb95bb1c10920dfe91abcaa59cb461ddac",
++        filename: "lean-4.37.1-linux.zip",
++        sha256: "989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c",
+       },
+       linux_aarch64: {
+-        filename: "lean-4.34.1-linux_aarch64.zip",
+-        sha256: "b4bcf1d79f1b5859c04625058d3707701d87a65815f7f0686a1f14df821954c5",
++        filename: "lean-4.37.1-linux_aarch64.zip",
++        sha256: "8cb24d17a0aeab2d3d81b2113e31775e5130a5b0da61afd6f1f1675371ca2f21",
+       },
+     },
+   },
+diff --git a/pstack/skills/statechart/scripts/run.ts b/pstack/skills/statechart/scripts/run.ts
+index 45e13dc..308fa6f 100644
+--- a/pstack/skills/statechart/scripts/run.ts
++++ b/pstack/skills/statechart/scripts/run.ts
+@@ -65,7 +65,7 @@ export function* fileLines(file: string) {
+ }
+ 
+ const TLC_TOOL =
+-  "http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar,checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88]@1.7.4";
++  "http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar,checksum=sha256:9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1]@1.8.0";
+ const JAVA_TOOL = "java@temurin-25";
+ export const PINNED_FLAGS = ["-workers", "1", "-fp", "0", "-lncheck", "final"];
+ const SANY_ERRORS = /^\*\*\* ?(?:Errors|Abort messages|Parse Error)/m;
