@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -13,60 +14,65 @@ const toolchain = read('pstack/skills/statechart/scripts/lean/toolchain.ts');
 const run = read('pstack/skills/statechart/scripts/run.ts');
 const skillMd = read('pstack/skills/statechart/SKILL.md');
 const leanDepsTest = read('pstack/skills/statechart/scripts/test/lean-deps.test.ts');
+const leanCliTest = read('pstack/skills/statechart/scripts/test/lean-cli.test.ts');
 
-// 1. Lean toolchain pin must target v4.37.1 across ir.ts, SKILL.md, tests, and all 4 platform assets (paired filename<->sha256).
+// 1. Lean toolchain pin must target v4.37.1 across ir.ts, SKILL.md, and tests.
 assert.match(ir, /export const SUPPORTED_LEAN = "v4\.37\.1" as const;/);
-assert.doesNotMatch(ir, /v4\.34\.1/);
-
 assert.match(skillMd, /v4\.37\.1/);
-assert.doesNotMatch(skillMd, /v4\.34\.1/);
-
 assert.match(leanDepsTest, /assertSupportedLean\("v4\.37\.1"\)/);
-assert.doesNotMatch(leanDepsTest, /4\.34\.1/);
-assert.doesNotMatch(leanDepsTest, /3013aba02bb8bf31b1cf8c9d956d60fb95bb1c10920dfe91abcaa59cb461ddac/);
+assert.match(leanCliTest, /statechart requires v4\\\.37\\\.1/);
 
-const expectedAssets = [
-  ['lean-4.37.1-darwin_aarch64.zip', '9a8b6e4ada5a92736a48dbb841fe7ce8a87a716adaa1b55cf84734e6c73f409d'],
-  ['lean-4.37.1-darwin.zip', 'eca187bcedcdd372d6c675cda394c6005b36194c7bcc3e4ecd5799b308e7f156'],
-  ['lean-4.37.1-linux.zip', '989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c'],
-  ['lean-4.37.1-linux_aarch64.zip', '8cb24d17a0aeab2d3d81b2113e31775e5130a5b0da61afd6f1f1675371ca2f21'],
-];
-
-for (const [filename, sha256] of expectedAssets) {
-  const pairRe = new RegExp(
-    `filename:\\s*"${filename.replaceAll('.', '\\.')}"\\s*,[\\s\\S]{0,120}?sha256:\\s*"${sha256}"`
-  );
-  assert.match(toolchain, pairRe, `missing paired filename/sha256 for ${filename}`);
-}
-assert.doesNotMatch(toolchain, /4\.34\.1/);
-assert.doesNotMatch(toolchain, /3013aba02bb8bf31b1cf8c9d956d60fb95bb1c10920dfe91abcaa59cb461ddac/);
-
-// 2. TLA+ TLC pin must target v1.8.0 with verified release sha256 and updated TupleValue golden wording.
-assert.ok(
-  run.includes(
-    'http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar,checksum=sha256:9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1]@1.8.0'
+// 2. Strictly parse assets inside SUPPORTED_RELEASES: exact 4 platforms, paired filename<->sha256, no duplicates/extras.
+const assetsMatch = toolchain.match(/assets:\s*\{([\s\S]*?)\n\s{4}\},/);
+assert.ok(assetsMatch, 'assets block not found in toolchain.ts');
+const assetEntries = [
+  ...assetsMatch[1].matchAll(
+    /(\w+):\s*\{\s*\n\s*filename:\s*"([^"]+)",\s*\n\s*sha256:\s*"([0-9a-f]{64})",\s*\n\s*\},/g
   ),
-  'missing TLA+ v1.8.0 pin in run.ts'
-);
-assert.doesNotMatch(run, /v1\.7\.4/);
+];
+assert.equal(assetEntries.length, 4, `expected exactly 4 platform assets, got ${assetEntries.length}`);
 
-for (const dir of ['CounterGuard', 'TypeGuard']) {
-  const report = read(`pstack/skills/statechart/scripts/test/corpus/${dir}/report.md`);
-  assert.match(report, /Attempted to access index 3 of tuple\n<<"zero", "one">>\nwhich is out of bounds\./);
-  assert.doesNotMatch(report, /which is out of domain\./);
+const expectedAssets = new Map([
+  ['darwin_aarch64', ['lean-4.37.1-darwin_aarch64.zip', '9a8b6e4ada5a92736a48dbb841fe7ce8a87a716adaa1b55cf84734e6c73f409d']],
+  ['darwin_x86_64', ['lean-4.37.1-darwin.zip', 'eca187bcedcdd372d6c675cda394c6005b36194c7bcc3e4ecd5799b308e7f156']],
+  ['linux_x86_64', ['lean-4.37.1-linux.zip', '989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c']],
+  ['linux_aarch64', ['lean-4.37.1-linux_aarch64.zip', '8cb24d17a0aeab2d3d81b2113e31775e5130a5b0da61afd6f1f1675371ca2f21']],
+]);
+
+const seenPlatforms = new Set();
+for (const [, platform, filename, sha256] of assetEntries) {
+  assert.ok(expectedAssets.has(platform), `unexpected platform ${platform}`);
+  assert.ok(!seenPlatforms.has(platform), `duplicate platform ${platform}`);
+  seenPlatforms.add(platform);
+  const [expFile, expSha] = expectedAssets.get(platform);
+  assert.equal(filename, expFile, `filename mismatch for ${platform}`);
+  assert.equal(sha256, expSha, `sha256 mismatch for ${platform}`);
 }
+assert.equal(seenPlatforms.size, 4);
 
-// 3. Generated claude-code harness mirror must stay byte-identical to pstack source scripts.
-for (const rel of [
-  'skills/statechart/scripts/lean/ir.ts',
-  'skills/statechart/scripts/lean/toolchain.ts',
-  'skills/statechart/scripts/run.ts',
-]) {
-  assert.equal(
-    read(`harness/pstack/claude-code/${rel}`),
-    read(`pstack/${rel}`),
-    `generated mirror drift detected for ${rel}`
-  );
-}
+// 3. Recursively verify ZERO remaining v4.34.1 (plain or regex-escaped) or old Linux SHA across statechart trees.
+const forbiddenRe = /4\\?\.34\\?\.1|3013aba02bb8bf31b1cf8c9d956d60fb95bb1c10920dfe91abcaa59cb461ddac/;
+const walk = (dir) => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walk(full);
+    } else {
+      const content = fs.readFileSync(full, 'utf8');
+      assert.doesNotMatch(content, forbiddenRe, `legacy Lean v4.34.1 reference found in ${path.relative(repoDir, full)}`);
+    }
+  }
+};
+walk(path.join(repoDir, 'pstack/skills/statechart'));
+walk(path.join(repoDir, 'harness/pstack/claude-code/skills/statechart'));
 
-console.log('OK: pstack-statechart-latest contract verified (Lean v4.37.1 + TLA+ v1.8.0 + mirror parity)');
+// 4. TLA+ pin stays at upstream-compatible v1.7.4 (TLA+ v1.8.0 breaks SANY XML parser in frontends/spec.ts).
+assert.match(run, /v1\.7\.4\/tla2tools\.jar/);
+
+// 5. Run upstream canonical mirror parity check.
+execFileSync('node', ['scripts/generate-pstack-harness-trees.mjs', '--check'], {
+  cwd: repoDir,
+  stdio: 'pipe',
+});
+
+console.log('OK: pstack-statechart-latest contract verified (Lean v4.37.1 + upstream mirror check + TLA+ v1.7.4 preserved)');

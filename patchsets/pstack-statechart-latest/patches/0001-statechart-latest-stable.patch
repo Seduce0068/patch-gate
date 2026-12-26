@@ -64,115 +64,19 @@ index 509cf3e..266ec15 100644
        },
      },
    },
-diff --git a/harness/pstack/claude-code/skills/statechart/scripts/run.ts b/harness/pstack/claude-code/skills/statechart/scripts/run.ts
-index 45e13dc..308fa6f 100644
---- a/harness/pstack/claude-code/skills/statechart/scripts/run.ts
-+++ b/harness/pstack/claude-code/skills/statechart/scripts/run.ts
-@@ -65,7 +65,7 @@ export function* fileLines(file: string) {
- }
- 
- const TLC_TOOL =
--  "http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar,checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88]@1.7.4";
-+  "http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar,checksum=sha256:9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1]@1.8.0";
- const JAVA_TOOL = "java@temurin-25";
- export const PINNED_FLAGS = ["-workers", "1", "-fp", "0", "-lncheck", "final"];
- const SANY_ERRORS = /^\*\*\* ?(?:Errors|Abort messages|Parse Error)/m;
-diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.out b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.out
-index bc54efe..a40a261 100644
---- a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.out
-+++ b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.out
-@@ -36,9 +36,9 @@ Finished computing initial states: 1 distinct state generated at 2026-10-26 21:4
- @!@!@ENDMSG 2190 @!@!@
- @!@!@STARTMSG 2111:1 @!@!@
- Evaluating invariant ChartMark failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- @!@!@ENDMSG 2111 @!@!@
- @!@!@STARTMSG 2121:1 @!@!@
- The behavior up to this point is:
-diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/report.md
-index 3f37ac2..4d631c2 100644
---- a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/report.md
-+++ b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/report.md
-@@ -11,9 +11,9 @@ Lookup, NoDeadlock
- TLC stopped with exit 75 before it checked these rules:
- ```
- Error: Evaluating invariant Lookup failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- Error: The behavior up to this point is:
- State 1: <Initial predicate>
- x = 0
-diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.out b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.out
-index ea9327a..c8b0d3e 100644
---- a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.out
-+++ b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.out
-@@ -36,9 +36,9 @@ Finished computing initial states: 1 distinct state generated at 2026-10-26 21:4
- @!@!@ENDMSG 2190 @!@!@
- @!@!@STARTMSG 2111:1 @!@!@
- Evaluating invariant Lookup failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- @!@!@ENDMSG 2111 @!@!@
- @!@!@STARTMSG 2121:1 @!@!@
- The behavior up to this point is:
-diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.out b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.out
-index 51681e0..2ff4ee1 100644
---- a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.out
-+++ b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.out
-@@ -36,9 +36,9 @@ Finished computing initial states: 1 distinct state generated at 2026-10-26 21:4
- @!@!@ENDMSG 2190 @!@!@
- @!@!@STARTMSG 2111:1 @!@!@
- Evaluating invariant ChartMark failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- @!@!@ENDMSG 2111 @!@!@
- @!@!@STARTMSG 2121:1 @!@!@
- The behavior up to this point is:
-diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/report.md
-index 0140719..21d8804 100644
---- a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/report.md
-+++ b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/report.md
-@@ -14,9 +14,9 @@ NeedsTypeOK, NoDeadlock
- TLC stopped with exit 76 before it checked these rules:
- ```
- Error: Evaluating invariant NeedsTypeOK failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- Error: The behavior up to this point is:
- State 1: <Initial predicate>
- x = 0
-diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.out b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.out
-index 0e682f1..e3d2afa 100644
---- a/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.out
-+++ b/harness/pstack/claude-code/skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.out
-@@ -36,9 +36,9 @@ Finished computing initial states: 1 distinct state generated at 2026-10-26 21:4
- @!@!@ENDMSG 2190 @!@!@
- @!@!@STARTMSG 2111:1 @!@!@
- Evaluating invariant NeedsTypeOK failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- @!@!@ENDMSG 2111 @!@!@
- @!@!@STARTMSG 2121:1 @!@!@
- The behavior up to this point is:
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-cli.test.ts b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-cli.test.ts
+index f8d8012..8966b87 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-cli.test.ts
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-cli.test.ts
+@@ -246,7 +246,7 @@ test("LEAN_SYSROOT rejects mismatched Lean versions before running Extract.lean"
+       env: { LEAN_SYSROOT: path.join(tmp, "fake-sysroot") },
+     });
+     assert.equal(r.status, 2);
+-    assert.match(r.stderr, /is Lean v4\.32\.2, but statechart requires v4\.34\.1/);
++    assert.match(r.stderr, /is Lean v4\.32\.2, but statechart requires v4\.37\.1/);
+     assert.equal(fs.existsSync(path.join(tmp, "out")), false);
+   } finally {
+     fs.rmSync(tmp, { recursive: true, force: true });
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json
 index 2f5eebb..33edd94 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json
@@ -542,115 +446,19 @@ index 509cf3e..266ec15 100644
        },
      },
    },
-diff --git a/pstack/skills/statechart/scripts/run.ts b/pstack/skills/statechart/scripts/run.ts
-index 45e13dc..308fa6f 100644
---- a/pstack/skills/statechart/scripts/run.ts
-+++ b/pstack/skills/statechart/scripts/run.ts
-@@ -65,7 +65,7 @@ export function* fileLines(file: string) {
- }
- 
- const TLC_TOOL =
--  "http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar,checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88]@1.7.4";
-+  "http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar,checksum=sha256:9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1]@1.8.0";
- const JAVA_TOOL = "java@temurin-25";
- export const PINNED_FLAGS = ["-workers", "1", "-fp", "0", "-lncheck", "final"];
- const SANY_ERRORS = /^\*\*\* ?(?:Errors|Abort messages|Parse Error)/m;
-diff --git a/pstack/skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.out b/pstack/skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.out
-index bc54efe..a40a261 100644
---- a/pstack/skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.out
-+++ b/pstack/skills/statechart/scripts/test/corpus/CounterGuard/ChartRun.out
-@@ -36,9 +36,9 @@ Finished computing initial states: 1 distinct state generated at 2026-10-26 21:4
- @!@!@ENDMSG 2190 @!@!@
- @!@!@STARTMSG 2111:1 @!@!@
- Evaluating invariant ChartMark failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- @!@!@ENDMSG 2111 @!@!@
- @!@!@STARTMSG 2121:1 @!@!@
- The behavior up to this point is:
-diff --git a/pstack/skills/statechart/scripts/test/corpus/CounterGuard/report.md b/pstack/skills/statechart/scripts/test/corpus/CounterGuard/report.md
-index 3f37ac2..4d631c2 100644
---- a/pstack/skills/statechart/scripts/test/corpus/CounterGuard/report.md
-+++ b/pstack/skills/statechart/scripts/test/corpus/CounterGuard/report.md
-@@ -11,9 +11,9 @@ Lookup, NoDeadlock
- TLC stopped with exit 75 before it checked these rules:
- ```
- Error: Evaluating invariant Lookup failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- Error: The behavior up to this point is:
- State 1: <Initial predicate>
- x = 0
-diff --git a/pstack/skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.out b/pstack/skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.out
-index ea9327a..c8b0d3e 100644
---- a/pstack/skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.out
-+++ b/pstack/skills/statechart/scripts/test/corpus/CounterGuard/verdict-2.out
-@@ -36,9 +36,9 @@ Finished computing initial states: 1 distinct state generated at 2026-10-26 21:4
- @!@!@ENDMSG 2190 @!@!@
- @!@!@STARTMSG 2111:1 @!@!@
- Evaluating invariant Lookup failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- @!@!@ENDMSG 2111 @!@!@
- @!@!@STARTMSG 2121:1 @!@!@
- The behavior up to this point is:
-diff --git a/pstack/skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.out b/pstack/skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.out
-index 51681e0..2ff4ee1 100644
---- a/pstack/skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.out
-+++ b/pstack/skills/statechart/scripts/test/corpus/TypeGuard/ChartRun.out
-@@ -36,9 +36,9 @@ Finished computing initial states: 1 distinct state generated at 2026-10-26 21:4
- @!@!@ENDMSG 2190 @!@!@
- @!@!@STARTMSG 2111:1 @!@!@
- Evaluating invariant ChartMark failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- @!@!@ENDMSG 2111 @!@!@
- @!@!@STARTMSG 2121:1 @!@!@
- The behavior up to this point is:
-diff --git a/pstack/skills/statechart/scripts/test/corpus/TypeGuard/report.md b/pstack/skills/statechart/scripts/test/corpus/TypeGuard/report.md
-index 0140719..21d8804 100644
---- a/pstack/skills/statechart/scripts/test/corpus/TypeGuard/report.md
-+++ b/pstack/skills/statechart/scripts/test/corpus/TypeGuard/report.md
-@@ -14,9 +14,9 @@ NeedsTypeOK, NoDeadlock
- TLC stopped with exit 76 before it checked these rules:
- ```
- Error: Evaluating invariant NeedsTypeOK failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- Error: The behavior up to this point is:
- State 1: <Initial predicate>
- x = 0
-diff --git a/pstack/skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.out b/pstack/skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.out
-index 0e682f1..e3d2afa 100644
---- a/pstack/skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.out
-+++ b/pstack/skills/statechart/scripts/test/corpus/TypeGuard/verdict-2.out
-@@ -36,9 +36,9 @@ Finished computing initial states: 1 distinct state generated at 2026-10-26 21:4
- @!@!@ENDMSG 2190 @!@!@
- @!@!@STARTMSG 2111:1 @!@!@
- Evaluating invariant NeedsTypeOK failed.
--Attempted to apply tuple
-+Attempted to access index 3 of tuple
- <<"zero", "one">>
--to integer 3 which is out of domain.
-+which is out of bounds.
- @!@!@ENDMSG 2111 @!@!@
- @!@!@STARTMSG 2121:1 @!@!@
- The behavior up to this point is:
+diff --git a/pstack/skills/statechart/scripts/test/lean-cli.test.ts b/pstack/skills/statechart/scripts/test/lean-cli.test.ts
+index f8d8012..8966b87 100644
+--- a/pstack/skills/statechart/scripts/test/lean-cli.test.ts
++++ b/pstack/skills/statechart/scripts/test/lean-cli.test.ts
+@@ -246,7 +246,7 @@ test("LEAN_SYSROOT rejects mismatched Lean versions before running Extract.lean"
+       env: { LEAN_SYSROOT: path.join(tmp, "fake-sysroot") },
+     });
+     assert.equal(r.status, 2);
+-    assert.match(r.stderr, /is Lean v4\.32\.2, but statechart requires v4\.34\.1/);
++    assert.match(r.stderr, /is Lean v4\.32\.2, but statechart requires v4\.37\.1/);
+     assert.equal(fs.existsSync(path.join(tmp, "out")), false);
+   } finally {
+     fs.rmSync(tmp, { recursive: true, force: true });
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json
 index 2f5eebb..33edd94 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json
