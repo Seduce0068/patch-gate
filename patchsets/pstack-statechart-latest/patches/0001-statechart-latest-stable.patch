@@ -1,0 +1,1180 @@
+diff --git a/harness/pstack/claude-code/skills/statechart/SKILL.md b/harness/pstack/claude-code/skills/statechart/SKILL.md
+index 700c456..5163759 100644
+--- a/harness/pstack/claude-code/skills/statechart/SKILL.md
++++ b/harness/pstack/claude-code/skills/statechart/SKILL.md
+@@ -24,7 +24,7 @@ The first TLA+ run installs TLC and Java with mise and needs network access. `--
+ 
+ ### Lean 4 proofs
+ 
+-Run against a `.lean` file pinned to Lean `v4.34.1`, or a standalone `.lean` file with no `lean-toolchain`:
++Run against a `.lean` file pinned to Lean `v4.37.1`, or a standalone `.lean` file with no `lean-toolchain`:
+ 
+ ```sh
+ <skill dir>/scripts/statechart FILE.lean THEOREM [--view FILE] [--tactics] [--out DIR]
+@@ -35,7 +35,7 @@ Run against a `.lean` file pinned to Lean `v4.34.1`, or a standalone `.lean` fil
+ - `--view FILE` applies a plain-English view module to `lemmas.mmd` and `proof.mmd`.
+ - `--tactics` shows raw Lean tactic lines inside `proof.mmd` boxes.
+ - `--config` applies only to TLA+ specs and exits 2 on `.lean` inputs.
+-- Toolchain lookup checks `LEAN_SYSROOT`, then `lean` and `lake` on `PATH` from the package root, then a pinned `mise` `http:lean` install for `v4.34.1`. Every resolved binary must report `v4.34.1`. Any other pin or version exits 2.
++- Toolchain lookup checks `LEAN_SYSROOT`, then `lean` and `lake` on `PATH` from the package root, then a pinned `mise` `http:lean` install for `v4.37.1`. Every resolved binary must report `v4.37.1`. Any other pin or version exits 2.
+ - Runs on a Lake package call `lake setup-file` in place. `lake setup-file` writes the gitignored `.lake/` folder and may create `lake-manifest.json` when the package has none. Copy the Lake package into a temporary folder first so `.lake/` stays out of your checkout.
+ 
+ ## TLA+ workflow
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/lean/ir.ts b/harness/pstack/claude-code/skills/statechart/scripts/lean/ir.ts
+index 8fb9e1c..16e5c96 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/lean/ir.ts
++++ b/harness/pstack/claude-code/skills/statechart/scripts/lean/ir.ts
+@@ -1,5 +1,5 @@
+ export const FORMAT_VERSION = 1 as const;
+-export const SUPPORTED_LEAN = "v4.34.1" as const;
++export const SUPPORTED_LEAN = "v4.37.1" as const;
+ export const STANDARD_AXIOMS = ["propext", "Classical.choice", "Quot.sound"] as const;
+ export const COMPILER_AXIOMS = [
+   "Lean.ofReduceBool",
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/lean/toolchain.ts b/harness/pstack/claude-code/skills/statechart/scripts/lean/toolchain.ts
+index 509cf3e..266ec15 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/lean/toolchain.ts
++++ b/harness/pstack/claude-code/skills/statechart/scripts/lean/toolchain.ts
+@@ -12,20 +12,20 @@ export const SUPPORTED_RELEASES: Readonly<Record<string, LeanRelease>> = {
+     version: SUPPORTED_LEAN,
+     assets: {
+       darwin_aarch64: {
+-        filename: "lean-4.34.1-darwin_aarch64.zip",
+-        sha256: "9019fcd34e93fddf0ecf9d40d28f05a86ba563ac3b701a9c5116ce1c96379360",
++        filename: "lean-4.37.1-darwin_aarch64.zip",
++        sha256: "9a8b6e4ada5a92736a48dbb841fe7ce8a87a716adaa1b55cf84734e6c73f409d",
+       },
+       darwin_x86_64: {
+-        filename: "lean-4.34.1-darwin.zip",
+-        sha256: "60b45c76003a4561fb66d7ec2003569006d255d2860179445e56d3e2a029090e",
++        filename: "lean-4.37.1-darwin.zip",
++        sha256: "eca187bcedcdd372d6c675cda394c6005b36194c7bcc3e4ecd5799b308e7f156",
+       },
+       linux_x86_64: {
+-        filename: "lean-4.34.1-linux.zip",
+-        sha256: "3013aba02bb8bf31b1cf8c9d956d60fb95bb1c10920dfe91abcaa59cb461ddac",
++        filename: "lean-4.37.1-linux.zip",
++        sha256: "989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c",
+       },
+       linux_aarch64: {
+-        filename: "lean-4.34.1-linux_aarch64.zip",
+-        sha256: "b4bcf1d79f1b5859c04625058d3707701d87a65815f7f0686a1f14df821954c5",
++        filename: "lean-4.37.1-linux_aarch64.zip",
++        sha256: "8cb24d17a0aeab2d3d81b2113e31775e5130a5b0da61afd6f1f1675371ca2f21",
+       },
+     },
+   },
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-cli.test.ts b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-cli.test.ts
+index f8d8012..8966b87 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-cli.test.ts
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-cli.test.ts
+@@ -246,7 +246,7 @@ test("LEAN_SYSROOT rejects mismatched Lean versions before running Extract.lean"
+       env: { LEAN_SYSROOT: path.join(tmp, "fake-sysroot") },
+     });
+     assert.equal(r.status, 2);
+-    assert.match(r.stderr, /is Lean v4\.32\.2, but statechart requires v4\.34\.1/);
++    assert.match(r.stderr, /is Lean v4\.32\.2, but statechart requires v4\.37\.1/);
+     assert.equal(fs.existsSync(path.join(tmp, "out")), false);
+   } finally {
+     fs.rmSync(tmp, { recursive: true, force: true });
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json
+index 2f5eebb..33edd94 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "BranchFold.lean",
+   "module": "BranchFold",
+   "target": "BranchFold.main",
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/report.md
+index a657cc3..47b0e4a 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/report.md
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/report.md
+@@ -2,7 +2,7 @@
+ 
+ Clean. Closed proof resting on standard axioms at most (propext).
+ 
+-File: `BranchFold.lean` · Module: `BranchFold` · Lean: `v4.34.1`
++File: `BranchFold.lean` · Module: `BranchFold` · Lean: `v4.37.1`
+ Lemmas: 1 drawn of 1 · Proof blocks: 2 drawn of 2.
+ 
+ ## Axioms
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
+index 4f44a0f..c2b9f50 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "Clean.lean",
+   "module": "Clean",
+   "target": "Clean.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -377,6 +378,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -393,7 +395,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -401,7 +404,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -445,6 +449,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -472,6 +477,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     }
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/report.md
+index ebac96d..415391c 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/report.md
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/report.md
+@@ -1,11 +1,12 @@
+ # Clean.main
+ 
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
+ 
+-File: `Clean.lean` · Module: `Clean` · Lean: `v4.34.1`
++File: `Clean.lean` · Module: `Clean` · Lean: `v4.37.1`
+ Lemmas: 3 drawn of 3 · Proof blocks: 3 drawn of 3.
+ 
+ ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json
+index fac5ce3..2cfc180 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "CustomAxiom.lean",
+   "module": "CustomAxiom",
+   "target": "CustomAxiom.main",
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md
+index 35b3d46..3f3a5dc 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md
+@@ -2,7 +2,7 @@
+ 
+ Audit findings: 1 unproven path.
+ 
+-File: `CustomAxiom.lean` · Module: `CustomAxiom` · Lean: `v4.34.1`
++File: `CustomAxiom.lean` · Module: `CustomAxiom` · Lean: `v4.37.1`
+ Lemmas: 3 drawn of 3 · Proof blocks: 1 drawn of 1.
+ 
+ ## Doubt paths
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
+index 8a12e3d..6c6a671 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "EquationArms.lean",
+   "module": "EquationArms",
+   "target": "EquationArms.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -239,6 +240,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -255,7 +257,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -263,7 +266,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -301,6 +305,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
+index dbf242d..977963c 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
+@@ -1,11 +1,12 @@
+ # EquationArms.main
+ 
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
+ 
+-File: `EquationArms.lean` · Module: `EquationArms` · Lean: `v4.34.1`
++File: `EquationArms.lean` · Module: `EquationArms` · Lean: `v4.37.1`
+ Lemmas: 1 drawn of 1 · Proof blocks: 2 drawn of 2.
+ 
+ ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json
+index deb60bb..d458834 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "ErrorTactic.lean",
+   "module": "ErrorTactic",
+   "target": "ErrorTactic.main",
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md
+index f5e0508..54337e0 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md
+@@ -2,7 +2,7 @@
+ 
+ Audit findings: 2 unproven paths, failing steps.
+ 
+-File: `ErrorTactic.lean` · Module: `ErrorTactic` · Lean: `v4.34.1`
++File: `ErrorTactic.lean` · Module: `ErrorTactic` · Lean: `v4.37.1`
+ Lemmas: 1 drawn of 1 · Proof blocks: 3 drawn of 3.
+ 
+ ## Doubt paths
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
+index 9b230ac..d7fcc5a 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "InlineSubproof.lean",
+   "module": "InlineSubproof",
+   "target": "InlineSubproof.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -193,6 +194,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -209,7 +211,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -217,7 +220,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -255,6 +259,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
+index fec122e..fa3d82d 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
+@@ -1,11 +1,12 @@
+ # InlineSubproof.main
+ 
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
+ 
+-File: `InlineSubproof.lean` · Module: `InlineSubproof` · Lean: `v4.34.1`
++File: `InlineSubproof.lean` · Module: `InlineSubproof` · Lean: `v4.37.1`
+ Lemmas: 1 drawn of 1 · Proof blocks: 1 drawn of 1.
+ 
+ ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
+index 290e8bd..308d7ae 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "Mutual.lean",
+   "module": "Mutual",
+   "target": "Mutual.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -369,6 +370,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -385,7 +387,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -393,7 +396,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -465,6 +469,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
+index 0d12a0b..dc37799 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
+@@ -1,11 +1,12 @@
+ # Mutual.main
+ 
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
+ 
+-File: `Mutual.lean` · Module: `Mutual` · Lean: `v4.34.1`
++File: `Mutual.lean` · Module: `Mutual` · Lean: `v4.37.1`
+ Lemmas: 3 drawn of 3 · Proof blocks: 1 drawn of 1.
+ 
+ ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json
+index f276503..12c0dcb 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "NativeDecide.lean",
+   "module": "NativeDecide",
+   "target": "NativeDecide.main",
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md
+index b06a585..7fd85c7 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md
+@@ -2,7 +2,7 @@
+ 
+ Audit findings: 1 unproven path.
+ 
+-File: `NativeDecide.lean` · Module: `NativeDecide` · Lean: `v4.34.1`
++File: `NativeDecide.lean` · Module: `NativeDecide` · Lean: `v4.37.1`
+ Lemmas: 2 drawn of 2 · Proof blocks: 1 drawn of 1.
+ 
+ ## Doubt paths
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/facts.json
+index 23a4700..3f684d6 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/facts.json
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "TermMode.lean",
+   "module": "TermMode",
+   "target": "TermMode.main",
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/report.md
+index 43d246f..6dd9d7b 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/report.md
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/report.md
+@@ -2,7 +2,7 @@
+ 
+ Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
+ 
+-File: `TermMode.lean` · Module: `TermMode` · Lean: `v4.34.1`
++File: `TermMode.lean` · Module: `TermMode` · Lean: `v4.37.1`
+ Lemmas: 2 drawn of 2.
+ 
+ ## Axioms
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json
+index 0acc4e0..1af8cf6 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "WithSorry.lean",
+   "module": "WithSorry",
+   "target": "WithSorry.main",
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/report.md
+index a0690e7..59a7930 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/report.md
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/report.md
+@@ -2,7 +2,7 @@
+ 
+ Audit findings: 2 unproven paths.
+ 
+-File: `WithSorry.lean` · Module: `WithSorry` · Lean: `v4.34.1`
++File: `WithSorry.lean` · Module: `WithSorry` · Lean: `v4.37.1`
+ Lemmas: 2 drawn of 2 · Proof blocks: 3 drawn of 3.
+ 
+ ## Doubt paths
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-deps.test.ts b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-deps.test.ts
+index ff2863f..9043b0b 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-deps.test.ts
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-deps.test.ts
+@@ -311,13 +311,13 @@ test("parseFacts rejects wrong format version and malformed fields", () => {
+   );
+ });
+ 
+-test("toolchain parser accepts v4.34.1 and rejects unsupported pins", () => {
+-  assert.equal(parseLeanToolchain("leanprover/lean4:v4.34.1\n"), "v4.34.1");
+-  assert.equal(parseLeanToolchain("4.34.1\n"), "v4.34.1");
+-  assert.equal(assertSupportedLean("v4.34.1"), "v4.34.1");
++test("toolchain parser accepts v4.37.1 and rejects unsupported pins", () => {
++  assert.equal(parseLeanToolchain("leanprover/lean4:v4.37.1\n"), "v4.37.1");
++  assert.equal(parseLeanToolchain("4.37.1\n"), "v4.37.1");
++  assert.equal(assertSupportedLean("v4.37.1"), "v4.37.1");
+   assert.throws(() => assertSupportedLean("v4.32.2"), /Unsupported Lean toolchain/);
+-  const tool = miseLeanTool({ version: "v4.34.1", platform: "linux_x86_64" });
++  const tool = miseLeanTool({ version: "v4.37.1", platform: "linux_x86_64" });
+   assert.ok(
+-    tool && tool.includes("3013aba02bb8bf31b1cf8c9d956d60fb95bb1c10920dfe91abcaa59cb461ddac"),
++    tool && tool.includes("989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c"),
+   );
+ });
+diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-live.test.ts b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-live.test.ts
+index 50080c5..3b4ee4c 100644
+--- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-live.test.ts
++++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-live.test.ts
+@@ -25,7 +25,7 @@ for (const name of fs.readdirSync(corpus).sort()) {
+   const dir = path.join(corpus, name);
+   if (!fs.statSync(dir).isDirectory()) continue;
+ 
+-  test(`live Lean v4.34.1 corpus parity: ${name}`, { skip: skipLive }, () => {
++  test(`live Lean v4.37.1 corpus parity: ${name}`, { skip: skipLive }, () => {
+     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `statechart-live-${name}-`));
+     try {
+       const leanFile = path.join(tmp, `${name}.lean`);
+@@ -213,13 +213,13 @@ test(
+         path.join(baseDir, "lakefile.lean"),
+         "import Lake\nopen Lake DSL\npackage basePkg where\n@[default_target]\nlean_lib BaseLib\n",
+       );
+-      fs.writeFileSync(path.join(baseDir, "lean-toolchain"), "leanprover/lean4:v4.34.1\n");
++      fs.writeFileSync(path.join(baseDir, "lean-toolchain"), "leanprover/lean4:v4.37.1\n");
+       fs.writeFileSync(path.join(baseDir, "BaseLib.lean"), "theorem baseBad : 1 = 2 := by sorry\n");
+       fs.writeFileSync(
+         path.join(extDir, "lakefile.lean"),
+         'import Lake\nopen Lake DSL\npackage extPkg where\nrequire basePkg from "../base-pkg"\n@[default_target]\nlean_lib ExtLib\n',
+       );
+-      fs.writeFileSync(path.join(extDir, "lean-toolchain"), "leanprover/lean4:v4.34.1\n");
++      fs.writeFileSync(path.join(extDir, "lean-toolchain"), "leanprover/lean4:v4.37.1\n");
+       const extFile = path.join(extDir, "ExtLib.lean");
+       fs.writeFileSync(extFile, "import BaseLib\ntheorem ext : 1 = 2 := by exact baseBad\n");
+ 
+diff --git a/pstack/skills/statechart/SKILL.md b/pstack/skills/statechart/SKILL.md
+index 700c456..5163759 100644
+--- a/pstack/skills/statechart/SKILL.md
++++ b/pstack/skills/statechart/SKILL.md
+@@ -24,7 +24,7 @@ The first TLA+ run installs TLC and Java with mise and needs network access. `--
+ 
+ ### Lean 4 proofs
+ 
+-Run against a `.lean` file pinned to Lean `v4.34.1`, or a standalone `.lean` file with no `lean-toolchain`:
++Run against a `.lean` file pinned to Lean `v4.37.1`, or a standalone `.lean` file with no `lean-toolchain`:
+ 
+ ```sh
+ <skill dir>/scripts/statechart FILE.lean THEOREM [--view FILE] [--tactics] [--out DIR]
+@@ -35,7 +35,7 @@ Run against a `.lean` file pinned to Lean `v4.34.1`, or a standalone `.lean` fil
+ - `--view FILE` applies a plain-English view module to `lemmas.mmd` and `proof.mmd`.
+ - `--tactics` shows raw Lean tactic lines inside `proof.mmd` boxes.
+ - `--config` applies only to TLA+ specs and exits 2 on `.lean` inputs.
+-- Toolchain lookup checks `LEAN_SYSROOT`, then `lean` and `lake` on `PATH` from the package root, then a pinned `mise` `http:lean` install for `v4.34.1`. Every resolved binary must report `v4.34.1`. Any other pin or version exits 2.
++- Toolchain lookup checks `LEAN_SYSROOT`, then `lean` and `lake` on `PATH` from the package root, then a pinned `mise` `http:lean` install for `v4.37.1`. Every resolved binary must report `v4.37.1`. Any other pin or version exits 2.
+ - Runs on a Lake package call `lake setup-file` in place. `lake setup-file` writes the gitignored `.lake/` folder and may create `lake-manifest.json` when the package has none. Copy the Lake package into a temporary folder first so `.lake/` stays out of your checkout.
+ 
+ ## TLA+ workflow
+diff --git a/pstack/skills/statechart/scripts/lean/ir.ts b/pstack/skills/statechart/scripts/lean/ir.ts
+index 8fb9e1c..16e5c96 100644
+--- a/pstack/skills/statechart/scripts/lean/ir.ts
++++ b/pstack/skills/statechart/scripts/lean/ir.ts
+@@ -1,5 +1,5 @@
+ export const FORMAT_VERSION = 1 as const;
+-export const SUPPORTED_LEAN = "v4.34.1" as const;
++export const SUPPORTED_LEAN = "v4.37.1" as const;
+ export const STANDARD_AXIOMS = ["propext", "Classical.choice", "Quot.sound"] as const;
+ export const COMPILER_AXIOMS = [
+   "Lean.ofReduceBool",
+diff --git a/pstack/skills/statechart/scripts/lean/toolchain.ts b/pstack/skills/statechart/scripts/lean/toolchain.ts
+index 509cf3e..266ec15 100644
+--- a/pstack/skills/statechart/scripts/lean/toolchain.ts
++++ b/pstack/skills/statechart/scripts/lean/toolchain.ts
+@@ -12,20 +12,20 @@ export const SUPPORTED_RELEASES: Readonly<Record<string, LeanRelease>> = {
+     version: SUPPORTED_LEAN,
+     assets: {
+       darwin_aarch64: {
+-        filename: "lean-4.34.1-darwin_aarch64.zip",
+-        sha256: "9019fcd34e93fddf0ecf9d40d28f05a86ba563ac3b701a9c5116ce1c96379360",
++        filename: "lean-4.37.1-darwin_aarch64.zip",
++        sha256: "9a8b6e4ada5a92736a48dbb841fe7ce8a87a716adaa1b55cf84734e6c73f409d",
+       },
+       darwin_x86_64: {
+-        filename: "lean-4.34.1-darwin.zip",
+-        sha256: "60b45c76003a4561fb66d7ec2003569006d255d2860179445e56d3e2a029090e",
++        filename: "lean-4.37.1-darwin.zip",
++        sha256: "eca187bcedcdd372d6c675cda394c6005b36194c7bcc3e4ecd5799b308e7f156",
+       },
+       linux_x86_64: {
+-        filename: "lean-4.34.1-linux.zip",
+-        sha256: "3013aba02bb8bf31b1cf8c9d956d60fb95bb1c10920dfe91abcaa59cb461ddac",
++        filename: "lean-4.37.1-linux.zip",
++        sha256: "989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c",
+       },
+       linux_aarch64: {
+-        filename: "lean-4.34.1-linux_aarch64.zip",
+-        sha256: "b4bcf1d79f1b5859c04625058d3707701d87a65815f7f0686a1f14df821954c5",
++        filename: "lean-4.37.1-linux_aarch64.zip",
++        sha256: "8cb24d17a0aeab2d3d81b2113e31775e5130a5b0da61afd6f1f1675371ca2f21",
+       },
+     },
+   },
+diff --git a/pstack/skills/statechart/scripts/test/lean-cli.test.ts b/pstack/skills/statechart/scripts/test/lean-cli.test.ts
+index f8d8012..8966b87 100644
+--- a/pstack/skills/statechart/scripts/test/lean-cli.test.ts
++++ b/pstack/skills/statechart/scripts/test/lean-cli.test.ts
+@@ -246,7 +246,7 @@ test("LEAN_SYSROOT rejects mismatched Lean versions before running Extract.lean"
+       env: { LEAN_SYSROOT: path.join(tmp, "fake-sysroot") },
+     });
+     assert.equal(r.status, 2);
+-    assert.match(r.stderr, /is Lean v4\.32\.2, but statechart requires v4\.34\.1/);
++    assert.match(r.stderr, /is Lean v4\.32\.2, but statechart requires v4\.37\.1/);
+     assert.equal(fs.existsSync(path.join(tmp, "out")), false);
+   } finally {
+     fs.rmSync(tmp, { recursive: true, force: true });
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json
+index 2f5eebb..33edd94 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "BranchFold.lean",
+   "module": "BranchFold",
+   "target": "BranchFold.main",
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/report.md
+index a657cc3..47b0e4a 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/report.md
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/BranchFold/report.md
+@@ -2,7 +2,7 @@
+ 
+ Clean. Closed proof resting on standard axioms at most (propext).
+ 
+-File: `BranchFold.lean` · Module: `BranchFold` · Lean: `v4.34.1`
++File: `BranchFold.lean` · Module: `BranchFold` · Lean: `v4.37.1`
+ Lemmas: 1 drawn of 1 · Proof blocks: 2 drawn of 2.
+ 
+ ## Axioms
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/Clean/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
+index 4f44a0f..c2b9f50 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "Clean.lean",
+   "module": "Clean",
+   "target": "Clean.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -377,6 +378,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -393,7 +395,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -401,7 +404,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -445,6 +449,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -472,6 +477,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     }
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/Clean/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/Clean/report.md
+index ebac96d..415391c 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/Clean/report.md
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/Clean/report.md
+@@ -1,11 +1,12 @@
+ # Clean.main
+ 
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
+ 
+-File: `Clean.lean` · Module: `Clean` · Lean: `v4.34.1`
++File: `Clean.lean` · Module: `Clean` · Lean: `v4.37.1`
+ Lemmas: 3 drawn of 3 · Proof blocks: 3 drawn of 3.
+ 
+ ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json
+index fac5ce3..2cfc180 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "CustomAxiom.lean",
+   "module": "CustomAxiom",
+   "target": "CustomAxiom.main",
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md
+index 35b3d46..3f3a5dc 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md
+@@ -2,7 +2,7 @@
+ 
+ Audit findings: 1 unproven path.
+ 
+-File: `CustomAxiom.lean` · Module: `CustomAxiom` · Lean: `v4.34.1`
++File: `CustomAxiom.lean` · Module: `CustomAxiom` · Lean: `v4.37.1`
+ Lemmas: 3 drawn of 3 · Proof blocks: 1 drawn of 1.
+ 
+ ## Doubt paths
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
+index 8a12e3d..6c6a671 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "EquationArms.lean",
+   "module": "EquationArms",
+   "target": "EquationArms.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -239,6 +240,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -255,7 +257,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -263,7 +266,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -301,6 +305,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
+index dbf242d..977963c 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
+@@ -1,11 +1,12 @@
+ # EquationArms.main
+ 
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
+ 
+-File: `EquationArms.lean` · Module: `EquationArms` · Lean: `v4.34.1`
++File: `EquationArms.lean` · Module: `EquationArms` · Lean: `v4.37.1`
+ Lemmas: 1 drawn of 1 · Proof blocks: 2 drawn of 2.
+ 
+ ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json
+index deb60bb..d458834 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "ErrorTactic.lean",
+   "module": "ErrorTactic",
+   "target": "ErrorTactic.main",
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md
+index f5e0508..54337e0 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md
+@@ -2,7 +2,7 @@
+ 
+ Audit findings: 2 unproven paths, failing steps.
+ 
+-File: `ErrorTactic.lean` · Module: `ErrorTactic` · Lean: `v4.34.1`
++File: `ErrorTactic.lean` · Module: `ErrorTactic` · Lean: `v4.37.1`
+ Lemmas: 1 drawn of 1 · Proof blocks: 3 drawn of 3.
+ 
+ ## Doubt paths
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
+index 9b230ac..d7fcc5a 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "InlineSubproof.lean",
+   "module": "InlineSubproof",
+   "target": "InlineSubproof.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -193,6 +194,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -209,7 +211,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -217,7 +220,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -255,6 +259,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
+index fec122e..fa3d82d 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
+@@ -1,11 +1,12 @@
+ # InlineSubproof.main
+ 
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
+ 
+-File: `InlineSubproof.lean` · Module: `InlineSubproof` · Lean: `v4.34.1`
++File: `InlineSubproof.lean` · Module: `InlineSubproof` · Lean: `v4.37.1`
+ Lemmas: 1 drawn of 1 · Proof blocks: 1 drawn of 1.
+ 
+ ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
+index 290e8bd..308d7ae 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "Mutual.lean",
+   "module": "Mutual",
+   "target": "Mutual.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -369,6 +370,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -385,7 +387,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -393,7 +396,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -465,6 +469,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
+index 0d12a0b..dc37799 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
+@@ -1,11 +1,12 @@
+ # Mutual.main
+ 
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
+ 
+-File: `Mutual.lean` · Module: `Mutual` · Lean: `v4.34.1`
++File: `Mutual.lean` · Module: `Mutual` · Lean: `v4.37.1`
+ Lemmas: 3 drawn of 3 · Proof blocks: 1 drawn of 1.
+ 
+ ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json
+index f276503..12c0dcb 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "NativeDecide.lean",
+   "module": "NativeDecide",
+   "target": "NativeDecide.main",
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md
+index b06a585..7fd85c7 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md
+@@ -2,7 +2,7 @@
+ 
+ Audit findings: 1 unproven path.
+ 
+-File: `NativeDecide.lean` · Module: `NativeDecide` · Lean: `v4.34.1`
++File: `NativeDecide.lean` · Module: `NativeDecide` · Lean: `v4.37.1`
+ Lemmas: 2 drawn of 2 · Proof blocks: 1 drawn of 1.
+ 
+ ## Doubt paths
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/TermMode/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/TermMode/facts.json
+index 23a4700..3f684d6 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/TermMode/facts.json
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/TermMode/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "TermMode.lean",
+   "module": "TermMode",
+   "target": "TermMode.main",
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/TermMode/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/TermMode/report.md
+index 43d246f..6dd9d7b 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/TermMode/report.md
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/TermMode/report.md
+@@ -2,7 +2,7 @@
+ 
+ Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
+ 
+-File: `TermMode.lean` · Module: `TermMode` · Lean: `v4.34.1`
++File: `TermMode.lean` · Module: `TermMode` · Lean: `v4.37.1`
+ Lemmas: 2 drawn of 2.
+ 
+ ## Axioms
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json
+index 0acc4e0..1af8cf6 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json
+@@ -1,6 +1,6 @@
+ {
+   "format": 1,
+-  "lean": "v4.34.1",
++  "lean": "v4.37.1",
+   "file": "WithSorry.lean",
+   "module": "WithSorry",
+   "target": "WithSorry.main",
+diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/WithSorry/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/WithSorry/report.md
+index a0690e7..59a7930 100644
+--- a/pstack/skills/statechart/scripts/test/lean-corpus/WithSorry/report.md
++++ b/pstack/skills/statechart/scripts/test/lean-corpus/WithSorry/report.md
+@@ -2,7 +2,7 @@
+ 
+ Audit findings: 2 unproven paths.
+ 
+-File: `WithSorry.lean` · Module: `WithSorry` · Lean: `v4.34.1`
++File: `WithSorry.lean` · Module: `WithSorry` · Lean: `v4.37.1`
+ Lemmas: 2 drawn of 2 · Proof blocks: 3 drawn of 3.
+ 
+ ## Doubt paths
+diff --git a/pstack/skills/statechart/scripts/test/lean-deps.test.ts b/pstack/skills/statechart/scripts/test/lean-deps.test.ts
+index ff2863f..9043b0b 100644
+--- a/pstack/skills/statechart/scripts/test/lean-deps.test.ts
++++ b/pstack/skills/statechart/scripts/test/lean-deps.test.ts
+@@ -311,13 +311,13 @@ test("parseFacts rejects wrong format version and malformed fields", () => {
+   );
+ });
+ 
+-test("toolchain parser accepts v4.34.1 and rejects unsupported pins", () => {
+-  assert.equal(parseLeanToolchain("leanprover/lean4:v4.34.1\n"), "v4.34.1");
+-  assert.equal(parseLeanToolchain("4.34.1\n"), "v4.34.1");
+-  assert.equal(assertSupportedLean("v4.34.1"), "v4.34.1");
++test("toolchain parser accepts v4.37.1 and rejects unsupported pins", () => {
++  assert.equal(parseLeanToolchain("leanprover/lean4:v4.37.1\n"), "v4.37.1");
++  assert.equal(parseLeanToolchain("4.37.1\n"), "v4.37.1");
++  assert.equal(assertSupportedLean("v4.37.1"), "v4.37.1");
+   assert.throws(() => assertSupportedLean("v4.32.2"), /Unsupported Lean toolchain/);
+-  const tool = miseLeanTool({ version: "v4.34.1", platform: "linux_x86_64" });
++  const tool = miseLeanTool({ version: "v4.37.1", platform: "linux_x86_64" });
+   assert.ok(
+-    tool && tool.includes("3013aba02bb8bf31b1cf8c9d956d60fb95bb1c10920dfe91abcaa59cb461ddac"),
++    tool && tool.includes("989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c"),
+   );
+ });
+diff --git a/pstack/skills/statechart/scripts/test/lean-live.test.ts b/pstack/skills/statechart/scripts/test/lean-live.test.ts
+index 50080c5..3b4ee4c 100644
+--- a/pstack/skills/statechart/scripts/test/lean-live.test.ts
++++ b/pstack/skills/statechart/scripts/test/lean-live.test.ts
+@@ -25,7 +25,7 @@ for (const name of fs.readdirSync(corpus).sort()) {
+   const dir = path.join(corpus, name);
+   if (!fs.statSync(dir).isDirectory()) continue;
+ 
+-  test(`live Lean v4.34.1 corpus parity: ${name}`, { skip: skipLive }, () => {
++  test(`live Lean v4.37.1 corpus parity: ${name}`, { skip: skipLive }, () => {
+     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `statechart-live-${name}-`));
+     try {
+       const leanFile = path.join(tmp, `${name}.lean`);
+@@ -213,13 +213,13 @@ test(
+         path.join(baseDir, "lakefile.lean"),
+         "import Lake\nopen Lake DSL\npackage basePkg where\n@[default_target]\nlean_lib BaseLib\n",
+       );
+-      fs.writeFileSync(path.join(baseDir, "lean-toolchain"), "leanprover/lean4:v4.34.1\n");
++      fs.writeFileSync(path.join(baseDir, "lean-toolchain"), "leanprover/lean4:v4.37.1\n");
+       fs.writeFileSync(path.join(baseDir, "BaseLib.lean"), "theorem baseBad : 1 = 2 := by sorry\n");
+       fs.writeFileSync(
+         path.join(extDir, "lakefile.lean"),
+         'import Lake\nopen Lake DSL\npackage extPkg where\nrequire basePkg from "../base-pkg"\n@[default_target]\nlean_lib ExtLib\n',
+       );
+-      fs.writeFileSync(path.join(extDir, "lean-toolchain"), "leanprover/lean4:v4.34.1\n");
++      fs.writeFileSync(path.join(extDir, "lean-toolchain"), "leanprover/lean4:v4.37.1\n");
+       const extFile = path.join(extDir, "ExtLib.lean");
+       fs.writeFileSync(extFile, "import BaseLib\ntheorem ext : 1 = 2 := by exact baseBad\n");
+ 
