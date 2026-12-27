@@ -1,13 +1,32 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+const PINNED_COMMIT = '3f7f415a493a0d5d42c8a178469f0146e8e7f6a1';
+const EXPECTED_GENERATOR_SHA256 = 'd158bb93afd0c67dffbf5a43592ca3958bc541c8664bb1a80bbca74827abda86';
 
 const repoDir = process.argv[2];
 assert.ok(repoDir, 'Usage: node 0001_statechart_latest_stable_contract.mjs <repo_dir>');
 
 const read = (rel) => fs.readFileSync(path.join(repoDir, rel), 'utf8');
+
+// 0. Verify target checkout HEAD and generator script SHA-256 before executing anything from repoDir.
+const actualHead = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], {
+  encoding: 'utf8',
+  timeout: 10_000,
+}).trim();
+assert.equal(actualHead, PINNED_COMMIT, `unexpected repo HEAD ${actualHead} (expected ${PINNED_COMMIT})`);
+
+const genScriptPath = path.join(repoDir, 'scripts/generate-pstack-harness-trees.mjs');
+const genSha = crypto.createHash('sha256').update(fs.readFileSync(genScriptPath)).digest('hex');
+assert.equal(
+  genSha,
+  EXPECTED_GENERATOR_SHA256,
+  `generate-pstack-harness-trees.mjs sha256 mismatch: ${genSha}`
+);
 
 const ir = read('pstack/skills/statechart/scripts/lean/ir.ts');
 const toolchain = read('pstack/skills/statechart/scripts/lean/toolchain.ts');
@@ -25,14 +44,17 @@ assert.match(leanCliTest, /statechart requires v4\\\.37\\\.1/);
 assert.match(leanLiveTest, /live Lean v4\.37\.1 corpus parity:/);
 assert.match(leanLiveTest, /leanprover\/lean4:v4\.37\.1/);
 
-// 2. Strictly parse assets inside SUPPORTED_RELEASES: exact 4 platforms, paired filename<->sha256, no duplicates/extras.
+// 2. Strictly parse assets inside SUPPORTED_RELEASES: exact 4 platforms, exact key-set match, paired filename<->sha256.
 const assetsMatch = toolchain.match(/assets:\s*\{([\s\S]*?)\n\s{4}\},/);
 assert.ok(assetsMatch, 'assets block not found in toolchain.ts');
+const assetsBody = assetsMatch[1];
+const allTopLevelKeys = [...assetsBody.matchAll(/^\s{6}(\w+):\s*\{/gm)].map((m) => m[1]);
 const assetEntries = [
-  ...assetsMatch[1].matchAll(
+  ...assetsBody.matchAll(
     /(\w+):\s*\{\s*\n\s*filename:\s*"([^"]+)",\s*\n\s*sha256:\s*"([0-9a-f]{64})",\s*\n\s*\},/g
   ),
 ];
+assert.equal(allTopLevelKeys.length, 4, `expected exactly 4 asset keys, got ${allTopLevelKeys.join(', ')}`);
 assert.equal(assetEntries.length, 4, `expected exactly 4 platform assets, got ${assetEntries.length}`);
 
 const expectedAssets = new Map([
@@ -51,7 +73,7 @@ for (const [, platform, filename, sha256] of assetEntries) {
   assert.equal(filename, expFile, `filename mismatch for ${platform}`);
   assert.equal(sha256, expSha, `sha256 mismatch for ${platform}`);
 }
-assert.equal(seenPlatforms.size, 4);
+assert.deepEqual([...seenPlatforms].sort(), [...expectedAssets.keys()].sort());
 
 // 3. Positive assertions across all 10 lean-corpus goldens (v4.37.1 pin + omega Classical.choice axiom parity).
 const corpusRoot = path.join(repoDir, 'pstack/skills/statechart/scripts/test/lean-corpus');
@@ -105,4 +127,4 @@ try {
   assert.fail(`generate-pstack-harness-trees.mjs --check failed: ${err.message}\n${details}`);
 }
 
-console.log('OK: pstack-statechart-latest contract verified (Lean v4.37.1 + 10 lean-corpus goldens + mirror check + TLA+ v1.7.4 preserved)');
+console.log('OK: pstack-statechart-latest contract verified (HEAD + generator SHA + Lean v4.37.1 + 10 goldens + mirror check + TLA+ v1.7.4)');
