@@ -48,21 +48,34 @@ assert.match(leanLiveTest, /leanprover\/lean4:v4\.37\.1/);
 const assetsMatch = toolchain.match(/assets:\s*\{([\s\S]*?)\n\s{4}\},/);
 assert.ok(assetsMatch, 'assets block not found in toolchain.ts');
 const assetsBody = assetsMatch[1];
-const allTopLevelKeys = [...assetsBody.matchAll(/^\s{6}(\w+):\s*\{/gm)].map((m) => m[1]);
-const assetEntries = [
-  ...assetsBody.matchAll(
-    /(\w+):\s*\{\s*\n\s*filename:\s*"([^"]+)",\s*\n\s*sha256:\s*"([0-9a-f]{64})",\s*\n\s*\},/g
-  ),
-];
-assert.equal(allTopLevelKeys.length, 4, `expected exactly 4 asset keys, got ${allTopLevelKeys.join(', ')}`);
-assert.equal(assetEntries.length, 4, `expected exactly 4 platform assets, got ${assetEntries.length}`);
-
+const topLevelKeyPattern = /^ {6}(?:"([^"]+)"|'([^']+)'|([A-Za-z_$][\w$]*))\s*:\s*\{\s*$/;
+const allTopLevelKeys = [];
+for (const line of assetsBody.split('\n')) {
+  if (!/^ {6}\S/.test(line) || /^ {6}\},\s*$/.test(line)) {
+    continue;
+  }
+  const keyMatch = line.match(topLevelKeyPattern);
+  assert.ok(keyMatch, `unexpected assets top-level line: ${JSON.stringify(line)}`);
+  allTopLevelKeys.push(keyMatch[1] ?? keyMatch[2] ?? keyMatch[3]);
+}
 const expectedAssets = new Map([
   ['darwin_aarch64', ['lean-4.37.1-darwin_aarch64.zip', '9a8b6e4ada5a92736a48dbb841fe7ce8a87a716adaa1b55cf84734e6c73f409d']],
   ['darwin_x86_64', ['lean-4.37.1-darwin.zip', 'eca187bcedcdd372d6c675cda394c6005b36194c7bcc3e4ecd5799b308e7f156']],
   ['linux_x86_64', ['lean-4.37.1-linux.zip', '989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c']],
   ['linux_aarch64', ['lean-4.37.1-linux_aarch64.zip', '8cb24d17a0aeab2d3d81b2113e31775e5130a5b0da61afd6f1f1675371ca2f21']],
 ]);
+const assetEntries = [
+  ...assetsBody.matchAll(
+    /(\w+):\s*\{\s*\n\s*filename:\s*"([^"]+)",\s*\n\s*sha256:\s*"([0-9a-f]{64})",\s*\n\s*\},/g
+  ),
+];
+assert.equal(allTopLevelKeys.length, 4, `expected exactly 4 asset keys, got ${allTopLevelKeys.join(', ')}`);
+assert.deepEqual(
+  [...allTopLevelKeys].sort(),
+  [...expectedAssets.keys()].sort(),
+  `asset key set mismatch: ${allTopLevelKeys.join(', ')}`
+);
+assert.equal(assetEntries.length, 4, `expected exactly 4 platform assets, got ${assetEntries.length}`);
 
 const seenPlatforms = new Set();
 for (const [, platform, filename, sha256] of assetEntries) {
@@ -73,7 +86,6 @@ for (const [, platform, filename, sha256] of assetEntries) {
   assert.equal(filename, expFile, `filename mismatch for ${platform}`);
   assert.equal(sha256, expSha, `sha256 mismatch for ${platform}`);
 }
-assert.deepEqual([...seenPlatforms].sort(), [...expectedAssets.keys()].sort());
 
 // 3. Positive assertions across all 10 lean-corpus goldens (v4.37.1 pin + omega Classical.choice axiom parity).
 const corpusRoot = path.join(repoDir, 'pstack/skills/statechart/scripts/test/lean-corpus');
