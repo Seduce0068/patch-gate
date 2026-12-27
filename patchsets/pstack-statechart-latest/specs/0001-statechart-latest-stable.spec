@@ -13,5 +13,5 @@ watch = "pstack/skills/statechart/scripts/test/lean-cli.test.ts:statechart requi
 watch = "pstack/skills/statechart/scripts/test/lean-live.test.ts:lean-toolchain"
 watch = 'pstack/skills/statechart/scripts/test/lean-corpus/Clean/facts.json:"lean":'
 watch = "scripts/generate-pstack-harness-trees.mjs:harness/pstack"
-contract_test = "../tests/contract/0001_statechart_latest_stable_contract.mjs:d2cc7e558fc2124a1b0bd39b8431b6cc46f9428fabc05fad81470663140f2fd5"
+contract_test = "../tests/contract/0001_statechart_latest_stable_contract.mjs:01a6a97a3e958fca8142c430b7d522937ce06f056b4c959a356eb7c4013e628f"
 retire_when = "上流 cursor/plugins/pstack の statechart が Lean v4.37.1 以降を標準サポートしたら廃止"

@@ -13,6 +13,147 @@ assert.ok(repoDir, 'Usage: node 0001_statechart_latest_stable_contract.mjs <repo
 
 const read = (rel) => fs.readFileSync(path.join(repoDir, rel), 'utf8');
 
+function findMatchingBrace(src, openIndex) {
+  let depth = 0;
+  let quote = null;
+  for (let i = openIndex; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      const nl = src.indexOf('\n', i + 2);
+      if (nl === -1) {
+        return -1;
+      }
+      i = nl;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = src.indexOf('*/', i + 2);
+      if (end === -1) {
+        return -1;
+      }
+      i = end + 1;
+      continue;
+    }
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function parseTopLevelObjectKeys(body) {
+  const skipTrivia = (start) => {
+    let pos = start;
+    while (pos < body.length) {
+      const ch = body[pos];
+      if (/\s/.test(ch)) {
+        pos += 1;
+        continue;
+      }
+      if (ch === '/' && body[pos + 1] === '/') {
+        const nl = body.indexOf('\n', pos + 2);
+        if (nl === -1) {
+          return body.length;
+        }
+        pos = nl + 1;
+        continue;
+      }
+      if (ch === '/' && body[pos + 1] === '*') {
+        const end = body.indexOf('*/', pos + 2);
+        if (end === -1) {
+          return -1;
+        }
+        pos = end + 2;
+        continue;
+      }
+      break;
+    }
+    return pos;
+  };
+  const readKey = (start) => {
+    const ch = body[start];
+    if (ch === '"' || ch === "'") {
+      let value = '';
+      for (let pos = start + 1; pos < body.length; pos += 1) {
+        const c = body[pos];
+        if (c === '\\') {
+          if (pos + 1 >= body.length) {
+            return null;
+          }
+          value += body[pos + 1];
+          pos += 1;
+          continue;
+        }
+        if (c === ch) {
+          return { value, next: pos + 1 };
+        }
+        value += c;
+      }
+      return null;
+    }
+    if (!/[A-Za-z_$]/.test(ch ?? '')) {
+      return null;
+    }
+    let pos = start + 1;
+    while (pos < body.length && /[\w$]/.test(body[pos])) {
+      pos += 1;
+    }
+    return { value: body.slice(start, pos), next: pos };
+  };
+
+  const keys = [];
+  let i = 0;
+  while (true) {
+    i = skipTrivia(i);
+    if (i < 0) {
+      throw new Error('unterminated block comment in assets block');
+    }
+    if (i >= body.length) {
+      return keys;
+    }
+    if (body[i] === ',') {
+      i += 1;
+      continue;
+    }
+    const key = readKey(i);
+    if (!key) {
+      throw new Error(`unexpected assets top-level token: ${JSON.stringify(body.slice(i, i + 20))}`);
+    }
+    i = skipTrivia(key.next);
+    if (i < 0 || body[i] !== ':') {
+      throw new Error(`expected ':' after asset key ${JSON.stringify(key.value)}`);
+    }
+    i = skipTrivia(i + 1);
+    if (i < 0 || body[i] !== '{') {
+      throw new Error(`expected object value for asset key ${JSON.stringify(key.value)}`);
+    }
+    const close = findMatchingBrace(body, i);
+    if (close === -1) {
+      throw new Error(`unbalanced asset object for key ${JSON.stringify(key.value)}`);
+    }
+    keys.push(key.value);
+    i = close + 1;
+  }
+}
+
 // 0. Verify target checkout HEAD and generator script SHA-256 before executing anything from repoDir.
 const actualHead = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], {
   encoding: 'utf8',
@@ -45,19 +186,13 @@ assert.match(leanLiveTest, /live Lean v4\.37\.1 corpus parity:/);
 assert.match(leanLiveTest, /leanprover\/lean4:v4\.37\.1/);
 
 // 2. Strictly parse assets inside SUPPORTED_RELEASES: exact 4 platforms, exact key-set match, paired filename<->sha256.
-const assetsMatch = toolchain.match(/assets:\s*\{([\s\S]*?)\n\s{4}\},/);
-assert.ok(assetsMatch, 'assets block not found in toolchain.ts');
-const assetsBody = assetsMatch[1];
-const topLevelKeyPattern = /^ {6}(?:"([^"]+)"|'([^']+)'|([A-Za-z_$][\w$]*))\s*:\s*\{\s*$/;
-const allTopLevelKeys = [];
-for (const line of assetsBody.split('\n')) {
-  if (!/^ {6}\S/.test(line) || /^ {6}\},\s*$/.test(line)) {
-    continue;
-  }
-  const keyMatch = line.match(topLevelKeyPattern);
-  assert.ok(keyMatch, `unexpected assets top-level line: ${JSON.stringify(line)}`);
-  allTopLevelKeys.push(keyMatch[1] ?? keyMatch[2] ?? keyMatch[3]);
-}
+const assetsAnchor = toolchain.match(/\bassets\s*:\s*\{/);
+assert.ok(assetsAnchor, 'assets block not found in toolchain.ts');
+const assetsOpen = assetsAnchor.index + assetsAnchor[0].lastIndexOf('{');
+const assetsClose = findMatchingBrace(toolchain, assetsOpen);
+assert.ok(assetsClose > assetsOpen, 'assets block braces are unbalanced');
+const assetsBody = toolchain.slice(assetsOpen + 1, assetsClose);
+const allTopLevelKeys = parseTopLevelObjectKeys(assetsBody);
 const expectedAssets = new Map([
   ['darwin_aarch64', ['lean-4.37.1-darwin_aarch64.zip', '9a8b6e4ada5a92736a48dbb841fe7ce8a87a716adaa1b55cf84734e6c73f409d']],
   ['darwin_x86_64', ['lean-4.37.1-darwin.zip', 'eca187bcedcdd372d6c675cda394c6005b36194c7bcc3e4ecd5799b308e7f156']],
