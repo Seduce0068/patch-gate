@@ -15,12 +15,15 @@ const run = read('pstack/skills/statechart/scripts/run.ts');
 const skillMd = read('pstack/skills/statechart/SKILL.md');
 const leanDepsTest = read('pstack/skills/statechart/scripts/test/lean-deps.test.ts');
 const leanCliTest = read('pstack/skills/statechart/scripts/test/lean-cli.test.ts');
+const leanLiveTest = read('pstack/skills/statechart/scripts/test/lean-live.test.ts');
 
 // 1. Lean toolchain pin must target v4.37.1 across ir.ts, SKILL.md, and tests.
 assert.match(ir, /export const SUPPORTED_LEAN = "v4\.37\.1" as const;/);
 assert.match(skillMd, /v4\.37\.1/);
 assert.match(leanDepsTest, /assertSupportedLean\("v4\.37\.1"\)/);
 assert.match(leanCliTest, /statechart requires v4\\\.37\\\.1/);
+assert.match(leanLiveTest, /live Lean v4\.37\.1 corpus parity:/);
+assert.match(leanLiveTest, /leanprover\/lean4:v4\.37\.1/);
 
 // 2. Strictly parse assets inside SUPPORTED_RELEASES: exact 4 platforms, paired filename<->sha256, no duplicates/extras.
 const assetsMatch = toolchain.match(/assets:\s*\{([\s\S]*?)\n\s{4}\},/);
@@ -50,7 +53,27 @@ for (const [, platform, filename, sha256] of assetEntries) {
 }
 assert.equal(seenPlatforms.size, 4);
 
-// 3. Recursively verify ZERO remaining v4.34.1 (plain or regex-escaped) or old Linux SHA across statechart trees.
+// 3. Positive assertions across all 10 lean-corpus goldens (v4.37.1 pin + omega Classical.choice axiom parity).
+const corpusRoot = path.join(repoDir, 'pstack/skills/statechart/scripts/test/lean-corpus');
+const corpusCases = fs
+  .readdirSync(corpusRoot, { withFileTypes: true })
+  .filter((e) => e.isDirectory())
+  .map((e) => e.name)
+  .sort();
+assert.equal(corpusCases.length, 10, `expected 10 lean-corpus cases, got ${corpusCases.length}`);
+const omegaClassicalCases = new Set(['Clean', 'EquationArms', 'InlineSubproof', 'Mutual']);
+for (const name of corpusCases) {
+  const facts = JSON.parse(read(`pstack/skills/statechart/scripts/test/lean-corpus/${name}/facts.json`));
+  const report = read(`pstack/skills/statechart/scripts/test/lean-corpus/${name}/report.md`);
+  assert.equal(facts.lean, 'v4.37.1', `${name}/facts.json must target v4.37.1`);
+  assert.match(report, /Lean: `v4\.37\.1`/, `${name}/report.md must target v4.37.1`);
+  if (omegaClassicalCases.has(name)) {
+    assert.ok(facts.axioms.includes('Classical.choice'), `${name}/facts.json missing Lean v4.37.1 Classical.choice`);
+    assert.match(report, /- `Classical\.choice` \(standard\)/, `${name}/report.md missing Lean v4.37.1 Classical.choice`);
+  }
+}
+
+// 4. Recursively verify ZERO remaining v4.34.1 (plain or regex-escaped) or old Linux SHA across statechart trees.
 const forbiddenRe = /4\\?\.34\\?\.1|3013aba02bb8bf31b1cf8c9d956d60fb95bb1c10920dfe91abcaa59cb461ddac/;
 const walk = (dir) => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -66,13 +89,20 @@ const walk = (dir) => {
 walk(path.join(repoDir, 'pstack/skills/statechart'));
 walk(path.join(repoDir, 'harness/pstack/claude-code/skills/statechart'));
 
-// 4. TLA+ pin stays at upstream-compatible v1.7.4 (TLA+ v1.8.0 breaks SANY XML parser in frontends/spec.ts).
+// 5. TLA+ pin stays at upstream-compatible v1.7.4 (TLA+ v1.8.0 breaks SANY XML parser in frontends/spec.ts).
 assert.match(run, /v1\.7\.4\/tla2tools\.jar/);
 
-// 5. Run upstream canonical mirror parity check.
-execFileSync('node', ['scripts/generate-pstack-harness-trees.mjs', '--check'], {
-  cwd: repoDir,
-  stdio: 'pipe',
-});
+// 6. Run upstream canonical mirror parity check using process.execPath with timeout and decoded failure logs.
+try {
+  execFileSync(process.execPath, ['scripts/generate-pstack-harness-trees.mjs', '--check'], {
+    cwd: repoDir,
+    encoding: 'utf8',
+    timeout: 30_000,
+    stdio: 'pipe',
+  });
+} catch (err) {
+  const details = [err.stdout, err.stderr].filter(Boolean).join('\n').trim();
+  assert.fail(`generate-pstack-harness-trees.mjs --check failed: ${err.message}\n${details}`);
+}
 
-console.log('OK: pstack-statechart-latest contract verified (Lean v4.37.1 + upstream mirror check + TLA+ v1.7.4 preserved)');
+console.log('OK: pstack-statechart-latest contract verified (Lean v4.37.1 + 10 lean-corpus goldens + mirror check + TLA+ v1.7.4 preserved)');

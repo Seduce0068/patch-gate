@@ -103,7 +103,7 @@ index a657cc3..47b0e4a 100644
  
  ## Axioms
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
-index 4f44a0f..9ec3823 100644
+index 4f44a0f..c2b9f50 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
 +++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
 @@ -1,6 +1,6 @@
@@ -114,19 +114,77 @@ index 4f44a0f..9ec3823 100644
    "file": "Clean.lean",
    "module": "Clean",
    "target": "Clean.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -377,6 +378,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -393,7 +395,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -401,7 +404,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -445,6 +449,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -472,6 +477,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     }
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/report.md
-index ebac96d..628c7c6 100644
+index ebac96d..415391c 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/report.md
 +++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/report.md
-@@ -2,7 +2,7 @@
+@@ -1,11 +1,12 @@
+ # Clean.main
  
- Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
  
 -File: `Clean.lean` · Module: `Clean` · Lean: `v4.34.1`
 +File: `Clean.lean` · Module: `Clean` · Lean: `v4.37.1`
  Lemmas: 3 drawn of 3 · Proof blocks: 3 drawn of 3.
  
  ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json
 index fac5ce3..2cfc180 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json
@@ -153,7 +211,7 @@ index 35b3d46..3f3a5dc 100644
  
  ## Doubt paths
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
-index 8a12e3d..e295077 100644
+index 8a12e3d..6c6a671 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
 +++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
 @@ -1,6 +1,6 @@
@@ -164,19 +222,69 @@ index 8a12e3d..e295077 100644
    "file": "EquationArms.lean",
    "module": "EquationArms",
    "target": "EquationArms.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -239,6 +240,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -255,7 +257,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -263,7 +266,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -301,6 +305,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
-index dbf242d..76b6769 100644
+index dbf242d..977963c 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
 +++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
-@@ -2,7 +2,7 @@
+@@ -1,11 +1,12 @@
+ # EquationArms.main
  
- Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
  
 -File: `EquationArms.lean` · Module: `EquationArms` · Lean: `v4.34.1`
 +File: `EquationArms.lean` · Module: `EquationArms` · Lean: `v4.37.1`
  Lemmas: 1 drawn of 1 · Proof blocks: 2 drawn of 2.
  
  ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json
 index deb60bb..d458834 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json
@@ -203,7 +311,7 @@ index f5e0508..54337e0 100644
  
  ## Doubt paths
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
-index 9b230ac..fef2173 100644
+index 9b230ac..d7fcc5a 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
 +++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
 @@ -1,6 +1,6 @@
@@ -214,21 +322,71 @@ index 9b230ac..fef2173 100644
    "file": "InlineSubproof.lean",
    "module": "InlineSubproof",
    "target": "InlineSubproof.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -193,6 +194,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -209,7 +211,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -217,7 +220,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -255,6 +259,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
-index fec122e..61eeb20 100644
+index fec122e..fa3d82d 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
 +++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
-@@ -2,7 +2,7 @@
+@@ -1,11 +1,12 @@
+ # InlineSubproof.main
  
- Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
  
 -File: `InlineSubproof.lean` · Module: `InlineSubproof` · Lean: `v4.34.1`
 +File: `InlineSubproof.lean` · Module: `InlineSubproof` · Lean: `v4.37.1`
  Lemmas: 1 drawn of 1 · Proof blocks: 1 drawn of 1.
  
  ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
-index 290e8bd..fe81fc8 100644
+index 290e8bd..308d7ae 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
 +++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
 @@ -1,6 +1,6 @@
@@ -239,19 +397,69 @@ index 290e8bd..fe81fc8 100644
    "file": "Mutual.lean",
    "module": "Mutual",
    "target": "Mutual.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -369,6 +370,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -385,7 +387,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -393,7 +396,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -465,6 +469,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/report.md b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
-index 0d12a0b..01f4ac6 100644
+index 0d12a0b..dc37799 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
 +++ b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
-@@ -2,7 +2,7 @@
+@@ -1,11 +1,12 @@
+ # Mutual.main
  
- Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
  
 -File: `Mutual.lean` · Module: `Mutual` · Lean: `v4.34.1`
 +File: `Mutual.lean` · Module: `Mutual` · Lean: `v4.37.1`
  Lemmas: 3 drawn of 3 · Proof blocks: 1 drawn of 1.
  
  ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
 diff --git a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json b/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json
 index f276503..12c0dcb 100644
 --- a/harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json
@@ -485,7 +693,7 @@ index a657cc3..47b0e4a 100644
  
  ## Axioms
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/Clean/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
-index 4f44a0f..9ec3823 100644
+index 4f44a0f..c2b9f50 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
 +++ b/pstack/skills/statechart/scripts/test/lean-corpus/Clean/facts.json
 @@ -1,6 +1,6 @@
@@ -496,19 +704,77 @@ index 4f44a0f..9ec3823 100644
    "file": "Clean.lean",
    "module": "Clean",
    "target": "Clean.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -377,6 +378,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -393,7 +395,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -401,7 +404,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -445,6 +449,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -472,6 +477,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     }
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/Clean/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/Clean/report.md
-index ebac96d..628c7c6 100644
+index ebac96d..415391c 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/Clean/report.md
 +++ b/pstack/skills/statechart/scripts/test/lean-corpus/Clean/report.md
-@@ -2,7 +2,7 @@
+@@ -1,11 +1,12 @@
+ # Clean.main
  
- Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
  
 -File: `Clean.lean` · Module: `Clean` · Lean: `v4.34.1`
 +File: `Clean.lean` · Module: `Clean` · Lean: `v4.37.1`
  Lemmas: 3 drawn of 3 · Proof blocks: 3 drawn of 3.
  
  ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json
 index fac5ce3..2cfc180 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json
@@ -535,7 +801,7 @@ index 35b3d46..3f3a5dc 100644
  
  ## Doubt paths
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
-index 8a12e3d..e295077 100644
+index 8a12e3d..6c6a671 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
 +++ b/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json
 @@ -1,6 +1,6 @@
@@ -546,19 +812,69 @@ index 8a12e3d..e295077 100644
    "file": "EquationArms.lean",
    "module": "EquationArms",
    "target": "EquationArms.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -239,6 +240,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -255,7 +257,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -263,7 +266,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -301,6 +305,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
-index dbf242d..76b6769 100644
+index dbf242d..977963c 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
 +++ b/pstack/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md
-@@ -2,7 +2,7 @@
+@@ -1,11 +1,12 @@
+ # EquationArms.main
  
- Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
  
 -File: `EquationArms.lean` · Module: `EquationArms` · Lean: `v4.34.1`
 +File: `EquationArms.lean` · Module: `EquationArms` · Lean: `v4.37.1`
  Lemmas: 1 drawn of 1 · Proof blocks: 2 drawn of 2.
  
  ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json
 index deb60bb..d458834 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json
@@ -585,7 +901,7 @@ index f5e0508..54337e0 100644
  
  ## Doubt paths
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
-index 9b230ac..fef2173 100644
+index 9b230ac..d7fcc5a 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
 +++ b/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json
 @@ -1,6 +1,6 @@
@@ -596,21 +912,71 @@ index 9b230ac..fef2173 100644
    "file": "InlineSubproof.lean",
    "module": "InlineSubproof",
    "target": "InlineSubproof.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -193,6 +194,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -209,7 +211,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -217,7 +220,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -255,6 +259,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
-index fec122e..61eeb20 100644
+index fec122e..fa3d82d 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
 +++ b/pstack/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md
-@@ -2,7 +2,7 @@
+@@ -1,11 +1,12 @@
+ # InlineSubproof.main
  
- Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
  
 -File: `InlineSubproof.lean` · Module: `InlineSubproof` · Lean: `v4.34.1`
 +File: `InlineSubproof.lean` · Module: `InlineSubproof` · Lean: `v4.37.1`
  Lemmas: 1 drawn of 1 · Proof blocks: 1 drawn of 1.
  
  ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
-index 290e8bd..fe81fc8 100644
+index 290e8bd..308d7ae 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
 +++ b/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json
 @@ -1,6 +1,6 @@
@@ -621,19 +987,69 @@ index 290e8bd..fe81fc8 100644
    "file": "Mutual.lean",
    "module": "Mutual",
    "target": "Mutual.main",
+@@ -12,6 +12,7 @@
+   },
+   "axioms": [
+     "propext",
++    "Classical.choice",
+     "Quot.sound"
+   ],
+   "decls": [
+@@ -369,6 +370,7 @@
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
+@@ -385,7 +387,8 @@
+       "kind": "def",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -393,7 +396,8 @@
+       "kind": "theorem",
+       "home": "Init.Omega.Constraint",
+       "axioms": [
+-        "propext"
++        "propext",
++        "Classical.choice"
+       ]
+     },
+     {
+@@ -465,6 +469,7 @@
+       "home": "Init.Omega.LinearCombo",
+       "axioms": [
+         "propext",
++        "Classical.choice",
+         "Quot.sound"
+       ]
+     },
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/report.md b/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
-index 0d12a0b..01f4ac6 100644
+index 0d12a0b..dc37799 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
 +++ b/pstack/skills/statechart/scripts/test/lean-corpus/Mutual/report.md
-@@ -2,7 +2,7 @@
+@@ -1,11 +1,12 @@
+ # Mutual.main
  
- Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
+-Clean. Closed proof resting on standard axioms at most (Quot.sound, propext).
++Clean. Closed proof resting on standard axioms at most (Classical.choice, Quot.sound, propext).
  
 -File: `Mutual.lean` · Module: `Mutual` · Lean: `v4.34.1`
 +File: `Mutual.lean` · Module: `Mutual` · Lean: `v4.37.1`
  Lemmas: 3 drawn of 3 · Proof blocks: 1 drawn of 1.
  
  ## Axioms
++- `Classical.choice` (standard)
+ - `Quot.sound` (standard)
+ - `propext` (standard)
+ 
 diff --git a/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json b/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json
 index f276503..12c0dcb 100644
 --- a/pstack/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json
