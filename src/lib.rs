@@ -7,13 +7,16 @@ use manifest::{gate0_verify_upstream, Manifest};
 use spec::{prepare_fix_bundle, ParsedPatchSpec};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{self as unix_fs, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
@@ -106,10 +109,12 @@ impl Logger {
     }
 }
 
+#[cfg(unix)]
 struct LockGuard {
     file: fs::File,
 }
 
+#[cfg(unix)]
 impl Drop for LockGuard {
     fn drop(&mut self) {
         let _ = self.file.unlock();
@@ -723,6 +728,8 @@ pub fn gate4_atomic_promote(
 
 /// Gate 4: Exclusive OS file lock (`flock`) + same-filesystem check (`st_dev`) + atomic symlink
 /// swap (`rename(2)`), rolling back on readiness check failure or timeout.
+/// On non-Unix platforms this fails closed with an explicit unsupported-platform error.
+#[cfg(unix)]
 pub fn gate4_atomic_promote_with_timeout(
     current_link: &Path,
     new_target: &Path,
@@ -913,6 +920,21 @@ pub fn gate4_atomic_promote_with_timeout(
     Ok(GateOutcome::Pass)
 }
 
+/// Gate 4 fail-closed stub on non-Unix platforms (atomic symlink promotion requires Unix).
+#[cfg(not(unix))]
+pub fn gate4_atomic_promote_with_timeout(
+    _current_link: &Path,
+    _new_target: &Path,
+    _lock_file: &Path,
+    _readiness: Option<(&str, &[&str])>,
+    _readiness_timeout: Duration,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    let msg = "gate4 atomic symlink promotion requires a Unix platform (fail-closed)".to_string();
+    logger.log(&format!("gate4: UNSUPPORTED_PLATFORM {msg}"));
+    Err(msg)
+}
+
 /// Orchestrate Gate 0 (optional manifest pin/sig) -> Gate 3a (protected hashes)
 /// -> Gate 1 (strict apply) -> Gate 2 (watched symbols).
 /// Returns both the `GateOutcome` and the path of the diagnostic bundle only if
@@ -1065,25 +1087,36 @@ pub fn run_npm_dir_manifest_check_with_timeout(
             logger.log(&format!("gate1: ROLLBACK_FAILED {err}"));
             err
         })?;
-        let rev = Command::new("git")
+        let mut rev_cmd = Command::new("git");
+        rev_cmd
             .current_dir(&target_dir)
             .args(["apply", "--reverse"])
-            .arg(&abs_patch)
-            .output()
-            .map_err(|e| {
+            .arg(&abs_patch);
+        match run_command_with_timeout(&mut rev_cmd, build_timeout) {
+            Ok(CommandRunResult::Exited(rev)) if rev.status.success() => {}
+            Ok(CommandRunResult::Exited(rev)) => {
+                let stderr = String::from_utf8_lossy(&rev.stderr).trim().to_string();
+                let err = format!(
+                    "git apply --reverse failed after {stage} (exit={:?}): {}",
+                    rev.status.code(),
+                    stderr
+                );
+                logger.log(&format!("gate1: ROLLBACK_FAILED {err}"));
+                return Err(err);
+            }
+            Ok(CommandRunResult::TimedOut) => {
+                let err = format!(
+                    "git apply --reverse timed out after {}ms after {stage}",
+                    build_timeout.as_millis()
+                );
+                logger.log(&format!("gate1: ROLLBACK_TIMED_OUT {err}"));
+                return Err(err);
+            }
+            Err(e) => {
                 let err = format!("failed to execute git apply --reverse after {stage}: {e}");
                 logger.log(&format!("gate1: ROLLBACK_FAILED {err}"));
-                err
-            })?;
-        if !rev.status.success() {
-            let stderr = String::from_utf8_lossy(&rev.stderr).trim().to_string();
-            let err = format!(
-                "git apply --reverse failed after {stage} (exit={:?}): {}",
-                rev.status.code(),
-                stderr
-            );
-            logger.log(&format!("gate1: ROLLBACK_FAILED {err}"));
-            return Err(err);
+                return Err(err);
+            }
         }
         logger.log(&format!("gate1: ROLLED_BACK patch after {stage} failure"));
         if rebuild {

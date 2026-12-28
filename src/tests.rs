@@ -26,6 +26,7 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+#[cfg(unix)]
 fn add_bogus_signature_commit(dir: &Path) -> String {
     let raw = run_git(dir, &["cat-file", "commit", "HEAD"]);
     let mut signed = String::new();
@@ -408,6 +409,7 @@ fn test_gate3_protected_file_tamper_detection() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_gate4_atomic_promote_lock_and_rollback() {
     let dir = unique_tmp_dir("gate4");
@@ -734,6 +736,7 @@ fn test_gate3_uppercase_sha256_accepted() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_gate4_initial_promote_readiness_failure_removes_symlink() {
     let dir = unique_tmp_dir("gate4-init-rb");
@@ -855,19 +858,22 @@ fn test_duplicate_keys_and_ref_injection_fail_closed() {
     assert!(gate2_watched_symbols(&dir, &v1, "--stat", &watched, &mut logger).is_err());
 
     // Symlink inside patchset tree pointing outside must be rejected
-    let ps_dir = dir.join("ps");
-    fs::create_dir_all(ps_dir.join("specs")).unwrap();
-    fs::create_dir_all(ps_dir.join("patches")).unwrap();
-    let outside = dir.join("outside.patch");
-    fs::write(&outside, "secret").unwrap();
-    unix_fs::symlink(&outside, ps_dir.join("patches/escape.patch")).unwrap();
-    let sym_spec = ps_dir.join("specs/0001.spec");
-    fs::write(
-        &sym_spec,
-        "id = \"0001\"\npatch_file = \"../patches/escape.patch\"\n",
-    )
-    .unwrap();
-    assert!(ParsedPatchSpec::load(&sym_spec).is_err());
+    #[cfg(unix)]
+    {
+        let ps_dir = dir.join("ps");
+        fs::create_dir_all(ps_dir.join("specs")).unwrap();
+        fs::create_dir_all(ps_dir.join("patches")).unwrap();
+        let outside = dir.join("outside.patch");
+        fs::write(&outside, "secret").unwrap();
+        unix_fs::symlink(&outside, ps_dir.join("patches/escape.patch")).unwrap();
+        let sym_spec = ps_dir.join("specs/0001.spec");
+        fs::write(
+            &sym_spec,
+            "id = \"0001\"\npatch_file = \"../patches/escape.patch\"\n",
+        )
+        .unwrap();
+        assert!(ParsedPatchSpec::load(&sym_spec).is_err());
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1142,6 +1148,7 @@ fn test_npm_dir_contract_test_failure_rolls_back_patch() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_gate4_rejects_non_symlink_current_and_captures_stdout_reason() {
     let dir = unique_tmp_dir("gate4-hardening");
@@ -1229,26 +1236,30 @@ fn test_logger_and_diagnostic_bundle_reject_symlinks_and_create_parents() {
     drop(logger);
     assert!(fs::read_to_string(&nested_log).unwrap().contains("hello"));
 
-    // Logger::new rejects symlinks fail-closed without clobbering the target
-    let victim = dir.join("victim.txt");
-    fs::write(&victim, "original").unwrap();
-    let sym_log = dir.join("log.link");
-    unix_fs::symlink(&victim, &sym_log).unwrap();
-    assert!(Logger::new(Some(&sym_log)).is_err());
-    assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+    // Logger::new and prepare_fix_bundle reject symlinks fail-closed without clobbering the target
+    #[cfg(unix)]
+    {
+        let victim = dir.join("victim.txt");
+        fs::write(&victim, "original").unwrap();
+        let sym_log = dir.join("log.link");
+        unix_fs::symlink(&victim, &sym_log).unwrap();
+        assert!(Logger::new(Some(&sym_log)).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
 
-    // prepare_fix_bundle rejects symlinks fail-closed without clobbering the target
-    let spec_path = dir.join("0001.spec");
-    fs::write(
-        &spec_path,
-        "id = \"0001\"\npatch_file = \"0001-timeout.patch\"\nwhy = \"test\"\n",
-    )
-    .unwrap();
-    let spec = ParsedPatchSpec::load(&spec_path).unwrap();
-    let sym_out = dir.join("diag.link");
-    unix_fs::symlink(&victim, &sym_out).unwrap();
-    assert!(prepare_fix_bundle(&dir, &v1, &v1, &spec, "Conflict", &sym_out).is_err());
-    assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+        let spec_path = dir.join("0001.spec");
+        fs::write(
+            &spec_path,
+            "id = \"0001\"\npatch_file = \"0001-timeout.patch\"\nwhy = \"test\"\n",
+        )
+        .unwrap();
+        let spec = ParsedPatchSpec::load(&spec_path).unwrap();
+        let sym_out = dir.join("diag.link");
+        unix_fs::symlink(&victim, &sym_out).unwrap();
+        assert!(prepare_fix_bundle(&dir, &v1, &v1, &spec, "Conflict", &sym_out).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+    }
+    #[cfg(not(unix))]
+    let _ = v1;
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1316,5 +1327,22 @@ fn test_npm_dir_rollback_failure_fails_closed() {
     let log_text = fs::read_to_string(&log_file).unwrap();
     assert!(log_text.contains("gate1: ROLLBACK_FAILED"));
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(unix))]
+#[test]
+fn test_gate4_fails_closed_on_non_unix() {
+    let dir = unique_tmp_dir("gate4-non-unix");
+    let current = dir.join("current");
+    let target = dir.join("v1");
+    let lock = dir.join(".promote.lock");
+    let mut logger = Logger::new(None).unwrap();
+
+    let err = gate4_atomic_promote(&current, &target, &lock, None, &mut logger).unwrap_err();
+    assert!(
+        err.contains("requires a Unix platform"),
+        "expected fail-closed non-Unix error, got: {err}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
