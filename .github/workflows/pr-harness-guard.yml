@@ -1,0 +1,18 @@
+name: pr-harness-guard
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-harness-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-author-harness:
+    uses: Seduce0068/workflows/.github/workflows/pr-harness-guard.yml@1e0332949a80ae1e76070f306adddfb720ae158a # master
+    with:
+      runner: ubuntu-24.04

@@ -1,0 +1,33 @@
+name: security-gates
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 18 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  diff-gates:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    uses: Seduce0068/workflows/.github/workflows/security-gates.yml@1e0332949a80ae1e76070f306adddfb720ae158a # master
+    with:
+      mode: diff
+      runner: ubuntu-24.04
+    secrets:
+      HYGIENE_PII_PATTERNS: ${{ secrets.HYGIENE_PII_PATTERNS }}
+
+  full-audit:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    uses: Seduce0068/workflows/.github/workflows/security-gates.yml@1e0332949a80ae1e76070f306adddfb720ae158a # master
+    with:
+      mode: full
+      runner: ubuntu-24.04
