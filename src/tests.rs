@@ -383,6 +383,74 @@ fn test_gate2_added_line_starting_with_plus_plus_is_not_skipped_as_header() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn test_gate1_and_gate2_do_not_execute_configured_fsmonitor() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = unique_tmp_dir("gate-fsmonitor");
+    let (v1, patch) = init_sample_repo(&dir);
+    let marker = dir.join("fsmonitor-ran");
+    let helper = dir.join("fake-fsmonitor");
+    fs::write(
+        &helper,
+        format!("#!/bin/sh\ntouch \"{}\"\nexit 0\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    run_git(
+        &dir,
+        &["config", "core.fsmonitor", helper.to_str().unwrap()],
+    );
+
+    let sanity = Command::new("git")
+        .current_dir(&dir)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(
+        sanity.status.success(),
+        "plain git status failed: {}",
+        String::from_utf8_lossy(&sanity.stderr)
+    );
+    assert!(
+        marker.exists(),
+        "configured fsmonitor helper should run for plain git status"
+    );
+    fs::remove_file(&marker).unwrap();
+
+    let mut logger = Logger::new(None).unwrap();
+    assert_eq!(
+        gate1_strict_apply(&dir, &patch, false, &mut logger).unwrap(),
+        GateOutcome::Pass
+    );
+    assert!(
+        !marker.exists(),
+        "gate1 must not execute configured fsmonitor helper"
+    );
+
+    fs::write(dir.join("client.rs"), "changed\n").unwrap();
+    run_git(&dir, &["commit", "-aq", "-m", "v2"]);
+    let v2 = run_git(&dir, &["rev-parse", "HEAD"]);
+    if marker.exists() {
+        fs::remove_file(&marker).unwrap();
+    }
+    let watched = vec![WatchedFile {
+        file: "client.rs".to_string(),
+        symbols: vec!["changed".to_string()],
+    }];
+    assert_eq!(
+        gate2_watched_symbols(&dir, &v1, &v2, &watched, &mut logger).unwrap(),
+        GateOutcome::WatchedSymbolTouched(vec!["client.rs:changed".to_string()])
+    );
+    assert!(
+        !marker.exists(),
+        "gate2 must not execute configured fsmonitor helper"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn test_gate3_protected_file_tamper_detection() {
     let dir = unique_tmp_dir("gate3");
