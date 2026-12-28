@@ -1,0 +1,256 @@
+fsl 5
+// Grounded in src/lib.rs (run_npm_dir_manifest_check_with_timeout) and README.md.
+// Models standalone npm_dir mode: Gate 0 -> Gate 3a -> Gate 1 (in-place apply or
+// idempotent already-present continuation when apply_patch=true) -> optional build_cmd
+// -> Gate 3b contract tests, including reverse-patch rollback, post-rollback rebuild,
+// and fail-closed exit code 2 when rollback leaves target_dir dirty.
+spec NpmDirPipeline {
+  number ExitCode
+
+  enum NpmStage {
+    Init,
+    Gate0Passed,
+    Gate3aPassed,
+    Gate1AppliedNew,
+    Gate1AlreadyPresent,
+    Built,
+    Passed,
+    RolledBackClean,
+    HaltedFailClosed,
+    DirtyRollbackError
+  }
+
+  state {
+    stage: NpmStage,
+    upstream_verified: Bool,
+    protected_verified: Bool,
+    newly_applied: Bool,
+    patch_present_on_disk: Bool,
+    build_ran: Bool,
+    target_dirty: Bool,
+    contracts_passed: Bool,
+    exit_code: ExitCode
+  }
+
+  init {
+    stage = Init
+    upstream_verified = false
+    protected_verified = false
+    newly_applied = false
+    patch_present_on_disk = false
+    build_ran = false
+    target_dirty = false
+    contracts_passed = false
+    exit_code = 0
+  }
+
+  @requirement("NPM-1", "Gate 0: package.json の pinned_sha256 一致で Gate0Passed へ遷移する")
+  action pass_gate0() {
+    requires stage == Init
+    stage = Gate0Passed
+    upstream_verified = true
+  }
+
+  @requirement("NPM-2", "Gate 0: package.json 不在または pin 不一致時は終了コード 18 で停止する")
+  action fail_gate0_pin() {
+    requires stage == Init
+    stage = HaltedFailClosed
+    exit_code = 18
+  }
+
+  @requirement("NPM-3", "Gate 0: npm_dir で verify_signature=true は終了コード 19 で拒否する")
+  action fail_gate0_sig() {
+    requires stage == Init
+    stage = HaltedFailClosed
+    exit_code = 19
+  }
+
+  @requirement("NPM-4", "Gate 3a: 保護ファイル・契約テストの SHA-256 一致で Gate3aPassed へ遷移する")
+  action pass_gate3a() {
+    requires stage == Gate0Passed
+    stage = Gate3aPassed
+    protected_verified = true
+  }
+
+  @requirement("NPM-5", "Gate 3a: 保護ファイル改ざん時は target_dir に触れず終了コード 13 で停止する")
+  action fail_gate3a_protected() {
+    requires stage == Gate0Passed
+    stage = HaltedFailClosed
+    exit_code = 13
+  }
+
+  @requirement("NPM-6", "Gate 1: パッチ新規適用成功で Gate1AppliedNew へ遷移する")
+  action apply_gate1_new() {
+    requires stage == Gate3aPassed
+    stage = Gate1AppliedNew
+    newly_applied = true
+    patch_present_on_disk = true
+  }
+
+  @requirement("NPM-7", "Gate 1: apply_patch=true かつ既存適用済候補はべき等とみなし Gate 3b へ継続する")
+  action gate1_already_present_continue() {
+    requires stage == Gate3aPassed
+    stage = Gate1AlreadyPresent
+    newly_applied = false
+    patch_present_on_disk = true
+  }
+
+  @requirement("NPM-8", "Gate 1: apply_patch=false で上流取込済候補のときは終了コード 11 で停止する")
+  action fail_gate1_already_upstreamed_no_apply() {
+    requires stage == Gate3aPassed
+    stage = HaltedFailClosed
+    exit_code = 11
+  }
+
+  @requirement("NPM-9", "Gate 1: 適用衝突時は終了コード 10 で Fail-Closed 停止する")
+  action fail_gate1_conflict() {
+    requires stage == Gate3aPassed
+    stage = HaltedFailClosed
+    exit_code = 10
+  }
+
+  @requirement("NPM-10", "Gate 1 build_cmd: 新規適用後のビルド成功で Built へ遷移する")
+  action pass_build_cmd() {
+    requires stage == Gate1AppliedNew
+    stage = Built
+    build_ran = true
+  }
+
+  @requirement("NPM-11", "Gate 1 build_cmd: build_cmd 未指定時はビルドを省略して Built へ遷移する")
+  action skip_build_cmd() {
+    requires stage == Gate1AppliedNew
+    stage = Built
+    build_ran = false
+  }
+
+  @requirement("NPM-12", "Gate 1 build_cmd: 失敗・タイムアウト時は reverse-patch ロールバック成功で終了コード 14")
+  action fail_build_cmd_rollback_ok() {
+    requires stage == Gate1AppliedNew
+    stage = RolledBackClean
+    patch_present_on_disk = false
+    target_dirty = false
+    exit_code = 14
+  }
+
+  @requirement("NPM-13", "Gate 1 build_cmd: ロールバック失敗・タイムアウト時は target_dir dirty として終了コード 2")
+  action fail_build_cmd_rollback_dirty() {
+    requires stage == Gate1AppliedNew
+    stage = DirtyRollbackError
+    target_dirty = true
+    exit_code = 2
+  }
+
+  @requirement("NPM-14", "Gate 3b: 新規適用・ビルド後に全契約テスト通過で Passed (終了コード 0)")
+  action pass_contracts_from_built() {
+    requires stage == Built
+    stage = Passed
+    contracts_passed = true
+    exit_code = 0
+  }
+
+  @requirement("NPM-15", "Gate 3b: 既存適用済パッケージで全契約テスト通過で Passed (終了コード 0)")
+  action pass_contracts_from_already_present() {
+    requires stage == Gate1AlreadyPresent
+    stage = Passed
+    contracts_passed = true
+    exit_code = 0
+  }
+
+  @requirement("NPM-16", "Gate 3b: 新規適用後の契約テスト失敗時は reverse-patch(+再ビルド)成功で終了コード 14")
+  action fail_contracts_newly_applied_rollback_ok() {
+    requires stage == Built
+    stage = RolledBackClean
+    patch_present_on_disk = false
+    target_dirty = false
+    exit_code = 14
+  }
+
+  @requirement("NPM-17", "Gate 3b: 新規適用後の契約テスト失敗でロールバックまたは再ビルド失敗時は終了コード 2")
+  action fail_contracts_newly_applied_rollback_dirty() {
+    requires stage == Built
+    stage = DirtyRollbackError
+    target_dirty = true
+    exit_code = 2
+  }
+
+  @requirement("NPM-18", "Gate 3b: 既存適用済パッケージで契約テスト失敗時は巻き戻さず終了コード 14 で停止する")
+  action fail_contracts_already_present() {
+    requires stage == Gate1AlreadyPresent
+    stage = HaltedFailClosed
+    exit_code = 14
+  }
+
+  @requirement("NPM-INV-1", "Passed は Gate 0/3a/1/3b 全通過・clean disk・終了コード 0 を必須とする")
+  invariant PassedRequiresAllGates {
+    stage == Passed => (
+      upstream_verified == true
+      and protected_verified == true
+      and patch_present_on_disk == true
+      and target_dirty == false
+      and contracts_passed == true
+      and exit_code == 0
+    )
+  }
+
+  @requirement("NPM-INV-2", "RolledBackClean は新規適用パッチの巻き戻し完了・終了コード 14 を保証する")
+  invariant RolledBackCleanRestoresDisk {
+    stage == RolledBackClean => (
+      upstream_verified == true
+      and protected_verified == true
+      and newly_applied == true
+      and patch_present_on_disk == false
+      and target_dirty == false
+      and contracts_passed == false
+      and exit_code == 14
+    )
+  }
+
+  @requirement("NPM-INV-3", "DirtyRollbackError は新規適用後の巻き戻し失敗のみ発生し終了コード 2 で停止する")
+  invariant DirtyRollbackExitsWithCode2 {
+    stage == DirtyRollbackError => (
+      upstream_verified == true
+      and protected_verified == true
+      and newly_applied == true
+      and target_dirty == true
+      and contracts_passed == false
+      and exit_code == 2
+    )
+  }
+
+  @requirement("NPM-INV-4", "target_dirty が true になるのは DirtyRollbackError 状態のみ")
+  invariant TargetDirtyOnlyInDirtyError {
+    target_dirty == true => stage == DirtyRollbackError
+  }
+
+  @requirement("NPM-INV-5", "HaltedFailClosed は契約未通過・clean・終了コード >= 10 で停止する")
+  invariant FailClosedHaltsCleanly {
+    stage == HaltedFailClosed => (
+      target_dirty == false
+      and contracts_passed == false
+      and exit_code >= 10
+    )
+  }
+
+  @requirement("NPM-INV-6", "ゲート順序は Gate 0 -> 3a -> 1 -> build -> 3b の単調包含を満たす")
+  invariant GateOrderingMonotonic {
+    (protected_verified == true => upstream_verified == true)
+    and (newly_applied == true => protected_verified == true)
+    and (patch_present_on_disk == true => protected_verified == true)
+    and (build_ran == true => newly_applied == true)
+    and (contracts_passed == true => (protected_verified == true and patch_present_on_disk == true and stage == Passed))
+  }
+
+  @requirement("NPM-INV-7", "各進行ステージはフラグおよび終了コードと整合する")
+  invariant StageFlagConsistency {
+    (stage == Init => (upstream_verified == false and protected_verified == false and newly_applied == false and patch_present_on_disk == false and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 0))
+    and (stage == Gate0Passed => (upstream_verified == true and protected_verified == false and newly_applied == false and patch_present_on_disk == false and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 0))
+    and (stage == Gate3aPassed => (upstream_verified == true and protected_verified == true and newly_applied == false and patch_present_on_disk == false and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 0))
+    and (stage == Gate1AppliedNew => (upstream_verified == true and protected_verified == true and newly_applied == true and patch_present_on_disk == true and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 0))
+    and (stage == Gate1AlreadyPresent => (upstream_verified == true and protected_verified == true and newly_applied == false and patch_present_on_disk == true and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 0))
+    and (stage == Built => (upstream_verified == true and protected_verified == true and newly_applied == true and patch_present_on_disk == true and target_dirty == false and contracts_passed == false and exit_code == 0))
+  }
+}
+
+verify {
+  values ExitCode = 0..19
+}

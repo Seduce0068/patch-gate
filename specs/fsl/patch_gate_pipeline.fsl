@@ -1,7 +1,9 @@
 fsl 5
-// Grounded in src/lib.rs and README.md.
-// Models Gate 0 -> Gate 3a -> Gate 1 -> Gate 2 -> Gate 4 fail-closed pipeline
-// with exclusive lock discipline, same-filesystem check, and readiness rollback.
+// Grounded in src/lib.rs (run_spec_check + gate4_atomic_promote) and README.md.
+// Models Git-mode Gate 0 -> Gate 3a -> Gate 1 -> Gate 2 -> Gate 4 fail-closed pipeline
+// with exclusive OS flock discipline, same-filesystem check, and readiness rollback.
+// Standalone npm_dir mode (in-place apply, build_cmd, contract tests, and reverse-patch
+// rollback) is modeled separately in specs/fsl/npm_dir_pipeline.fsl.
 spec PatchGatePipeline {
   number ExitCode
 
