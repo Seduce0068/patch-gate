@@ -11,9 +11,20 @@ use std::os::unix::fs::{self as unix_fs, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+const PROCESS_GROUP_TERM_GRACE: Duration = Duration::from_millis(200);
+#[cfg(unix)]
+const PROCESS_GROUP_KILL_REAP_GRACE: Duration = Duration::from_millis(500);
+const PIPE_DRAIN_MIN_GRACE: Duration = Duration::from_millis(100);
+const PIPE_DRAIN_AFTER_KILL_GRACE: Duration = Duration::from_millis(500);
+
+/// Default timeout for Gate 1 build and post-rollback rebuild command execution.
+pub const DEFAULT_GATE1_BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Default timeout for Gate 3 command execution (build / contract tests).
 pub const DEFAULT_GATE3_COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
@@ -110,33 +121,133 @@ enum CommandRunResult {
     TimedOut,
 }
 
+struct PipeReader {
+    rx: mpsc::Receiver<Vec<u8>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PipeReader {
+    fn spawn<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut reader) = pipe {
+                let _ = reader.read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        });
+        Self {
+            rx,
+            handle: Some(handle),
+        }
+    }
+
+    fn collect_until(&mut self, deadline: Instant) -> Option<Vec<u8>> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match self.rx.recv_timeout(remaining) {
+            Ok(buf) => {
+                if let Some(handle) = self.handle.take() {
+                    let _ = handle.join();
+                }
+                Some(buf)
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn signal_process_group(pgid: u32, signal: &str) -> Option<bool> {
+    if pgid == 0 {
+        return None;
+    }
+    let target = format!("-{pgid}");
+    for bin in ["kill", "/bin/kill", "/usr/bin/kill"] {
+        match Command::new(bin)
+            .args(["-s", signal, "--", &target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(status) => return Some(status.success()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn process_group_alive(pgid: u32) -> bool {
+    matches!(signal_process_group(pgid, "0"), Some(true))
+}
+
+#[cfg(unix)]
+fn terminate_child_and_group(child: &mut std::process::Child, already_reaped: bool) {
+    let pgid = child.id();
+    let mut reaped = already_reaped;
+    let poll_interval = Duration::from_millis(10);
+
+    let _ = signal_process_group(pgid, "TERM");
+
+    let term_deadline = Instant::now() + PROCESS_GROUP_TERM_GRACE;
+    loop {
+        if !reaped && matches!(child.try_wait(), Ok(Some(_))) {
+            reaped = true;
+        }
+        if reaped && !process_group_alive(pgid) {
+            return;
+        }
+        let now = Instant::now();
+        if now >= term_deadline {
+            break;
+        }
+        std::thread::sleep(poll_interval.min(term_deadline.saturating_duration_since(now)));
+    }
+
+    let _ = signal_process_group(pgid, "KILL");
+    if !reaped {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    let kill_deadline = Instant::now() + PROCESS_GROUP_KILL_REAP_GRACE;
+    while process_group_alive(pgid) {
+        let now = Instant::now();
+        if now >= kill_deadline {
+            break;
+        }
+        std::thread::sleep(poll_interval.min(kill_deadline.saturating_duration_since(now)));
+    }
+}
+
+#[cfg(not(unix))]
+fn terminate_child_and_group(child: &mut std::process::Child, already_reaped: bool) {
+    if !already_reaped {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
 ) -> Result<CommandRunResult, std::io::Error> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
 
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let stdout_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut out) = stdout_pipe {
-            let _ = std::io::Read::read_to_end(&mut out, &mut buf);
-        }
-        buf
-    });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut err) = stderr_pipe {
-            let _ = std::io::Read::read_to_end(&mut err, &mut buf);
-        }
-        buf
-    });
+    let mut stdout_reader = PipeReader::spawn(child.stdout.take());
+    let mut stderr_reader = PipeReader::spawn(child.stderr.take());
 
     let start = Instant::now();
     let poll_interval = Duration::from_millis(10);
@@ -144,27 +255,48 @@ fn run_command_with_timeout(
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let stdout = stdout_thread.join().unwrap_or_default();
-                let stderr = stderr_thread.join().unwrap_or_default();
-                return Ok(CommandRunResult::Exited(std::process::Output {
-                    status,
-                    stdout,
-                    stderr,
-                }));
+                let remaining = timeout.saturating_sub(start.elapsed());
+                let drain_deadline = Instant::now() + remaining.max(PIPE_DRAIN_MIN_GRACE);
+                let stdout = stdout_reader.collect_until(drain_deadline);
+                let stderr = stderr_reader.collect_until(drain_deadline);
+                match (stdout, stderr) {
+                    (Some(stdout), Some(stderr)) => {
+                        return Ok(CommandRunResult::Exited(std::process::Output {
+                            status,
+                            stdout,
+                            stderr,
+                        }));
+                    }
+                    (stdout_opt, stderr_opt) => {
+                        terminate_child_and_group(&mut child, true);
+                        let cleanup_deadline = Instant::now() + PIPE_DRAIN_AFTER_KILL_GRACE;
+                        if stdout_opt.is_none() {
+                            let _ = stdout_reader.collect_until(cleanup_deadline);
+                        }
+                        if stderr_opt.is_none() {
+                            let _ = stderr_reader.collect_until(cleanup_deadline);
+                        }
+                        return Ok(CommandRunResult::TimedOut);
+                    }
+                }
             }
             Ok(None) => {
                 let elapsed = start.elapsed();
                 if elapsed >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    terminate_child_and_group(&mut child, false);
+                    let cleanup_deadline = Instant::now() + PIPE_DRAIN_AFTER_KILL_GRACE;
+                    let _ = stdout_reader.collect_until(cleanup_deadline);
+                    let _ = stderr_reader.collect_until(cleanup_deadline);
                     return Ok(CommandRunResult::TimedOut);
                 }
                 let remaining = timeout.saturating_sub(elapsed);
                 std::thread::sleep(poll_interval.min(remaining));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_child_and_group(&mut child, false);
+                let cleanup_deadline = Instant::now() + PIPE_DRAIN_AFTER_KILL_GRACE;
+                let _ = stdout_reader.collect_until(cleanup_deadline);
+                let _ = stderr_reader.collect_until(cleanup_deadline);
                 return Err(e);
             }
         }
@@ -867,9 +999,27 @@ pub fn run_spec_check(
 }
 
 /// Orchestrate Gate 0 (npm_dir package presence/pin) -> Gate 3a (protected contract test hashes)
-/// -> Gate 1 (strict patch apply / idempotent reverse check) -> Gate 3b (execute contract tests).
+/// -> Gate 1 (strict patch apply / idempotent reverse check + build_cmd) -> Gate 3b (execute contract tests)
+/// with [`DEFAULT_GATE1_BUILD_TIMEOUT`] and [`DEFAULT_GATE3_COMMAND_TIMEOUT`].
 pub fn run_npm_dir_manifest_check(
     manifest: &Manifest,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    run_npm_dir_manifest_check_with_timeout(
+        manifest,
+        DEFAULT_GATE1_BUILD_TIMEOUT,
+        DEFAULT_GATE3_COMMAND_TIMEOUT,
+        logger,
+    )
+}
+
+/// Orchestrate Gate 0 (npm_dir package presence/pin) -> Gate 3a (protected contract test hashes)
+/// -> Gate 1 (strict patch apply / idempotent reverse check + build_cmd) -> Gate 3b (execute contract tests)
+/// with explicit timeouts for Gate 1 (`build_cmd` and post-rollback rebuild) and Gate 3b (contract tests).
+pub fn run_npm_dir_manifest_check_with_timeout(
+    manifest: &Manifest,
+    build_timeout: Duration,
+    contract_timeout: Duration,
     logger: &mut Logger,
 ) -> Result<GateOutcome, String> {
     if manifest.upstream_kind != manifest::UpstreamKind::NpmDir {
@@ -938,23 +1088,32 @@ pub fn run_npm_dir_manifest_check(
         logger.log(&format!("gate1: ROLLED_BACK patch after {stage} failure"));
         if rebuild {
             if let Some(ref cmd_parts) = manifest.build_cmd {
-                match Command::new(&cmd_parts[0])
-                    .args(&cmd_parts[1..])
-                    .current_dir(&target_dir)
-                    .output()
-                {
-                    Ok(bo) if bo.status.success() => {
+                let mut cmd = Command::new(&cmd_parts[0]);
+                cmd.args(&cmd_parts[1..]).current_dir(&target_dir);
+                match run_command_with_timeout(&mut cmd, build_timeout) {
+                    Ok(CommandRunResult::Exited(bo)) if bo.status.success() => {
                         logger.log("gate1: REBUILT target_dir after patch rollback");
                     }
-                    Ok(bo) => {
+                    Ok(CommandRunResult::Exited(bo)) => {
                         let stderr = String::from_utf8_lossy(&bo.stderr).trim().to_string();
+                        let stdout = String::from_utf8_lossy(&bo.stdout).trim().to_string();
+                        let detail = if !stderr.is_empty() { stderr } else { stdout };
                         let err = format!(
                             "post-rollback build_cmd `{}` failed (exit={:?}): {}",
                             cmd_parts.join(" "),
                             bo.status.code(),
-                            stderr
+                            detail
                         );
                         logger.log(&format!("gate1: ROLLBACK_REBUILD_FAILED {err}"));
+                        return Err(err);
+                    }
+                    Ok(CommandRunResult::TimedOut) => {
+                        let err = format!(
+                            "post-rollback build_cmd `{}` timed out after {}ms",
+                            cmd_parts.join(" "),
+                            build_timeout.as_millis()
+                        );
+                        logger.log(&format!("gate1: ROLLBACK_REBUILD_TIMED_OUT {err}"));
                         return Err(err);
                     }
                     Err(e) => {
@@ -979,12 +1138,10 @@ pub fn run_npm_dir_manifest_check(
                 cmd_parts.join(" "),
                 target_dir.display()
             ));
-            let out = match Command::new(&cmd_parts[0])
-                .args(&cmd_parts[1..])
-                .current_dir(&target_dir)
-                .output()
-            {
-                Ok(o) => o,
+            let mut cmd = Command::new(&cmd_parts[0]);
+            cmd.args(&cmd_parts[1..]).current_dir(&target_dir);
+            let run_res = match run_command_with_timeout(&mut cmd, build_timeout) {
+                Ok(r) => r,
                 Err(e) => {
                     let rb_res = rollback_patch(logger, "build_cmd", false);
                     let base = format!("failed to run build_cmd '{}': {}", cmd_parts[0], e);
@@ -994,18 +1151,34 @@ pub fn run_npm_dir_manifest_check(
                     };
                 }
             };
-            if !out.status.success() {
+            let fail_info = match run_res {
+                CommandRunResult::Exited(out) if out.status.success() => None,
+                CommandRunResult::Exited(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let detail = if !stderr.is_empty() { stderr } else { stdout };
+                    Some((
+                        "gate1: COMMAND_FAILED",
+                        format!(
+                            "build_cmd `{}` failed (exit={:?}): {}",
+                            cmd_parts.join(" "),
+                            out.status.code(),
+                            detail
+                        ),
+                    ))
+                }
+                CommandRunResult::TimedOut => Some((
+                    "gate1: COMMAND_TIMED_OUT",
+                    format!(
+                        "build_cmd `{}` timed out after {}ms",
+                        cmd_parts.join(" "),
+                        build_timeout.as_millis()
+                    ),
+                )),
+            };
+            if let Some((log_tag, msg)) = fail_info {
                 let rb_res = rollback_patch(logger, "build_cmd", false);
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let detail = if !stderr.is_empty() { stderr } else { stdout };
-                let msg = format!(
-                    "build_cmd `{}` failed (exit={:?}): {}",
-                    cmd_parts.join(" "),
-                    out.status.code(),
-                    detail
-                );
-                logger.log(&format!("gate1: COMMAND_FAILED {}", msg));
+                logger.log(&format!("{log_tag} {msg}"));
                 if let Err(rb_err) = rb_res {
                     return Err(format!(
                         "{msg}; rollback failed (target_dir dirty): {rb_err}"
@@ -1028,7 +1201,7 @@ pub fn run_npm_dir_manifest_check(
         ));
         let mut cmd = Command::new(runner);
         cmd.arg(test_path).arg(&target_dir);
-        let run_res = match run_command_with_timeout(&mut cmd, DEFAULT_GATE3_COMMAND_TIMEOUT) {
+        let run_res = match run_command_with_timeout(&mut cmd, contract_timeout) {
             Ok(r) => r,
             Err(e) => {
                 let base = format!("failed to run contract test runner '{}': {}", runner, e);
@@ -1056,7 +1229,7 @@ pub fn run_npm_dir_manifest_check(
             CommandRunResult::TimedOut => Some(format!(
                 "contract test {} timed out after {}ms",
                 test_path.display(),
-                DEFAULT_GATE3_COMMAND_TIMEOUT.as_millis()
+                contract_timeout.as_millis()
             )),
         };
         if let Some(msg) = fail_msg {
