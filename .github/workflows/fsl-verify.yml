@@ -28,26 +28,54 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install fslc 5.5.0
+      - name: Install pinned fslc 5.5.0 in isolated runner temp dir
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$HOME/.local/bin"
+          os="$(uname -s)"
+          arch="$(uname -m)"
+          case "${os}:${arch}" in
+            Linux:x86_64)
+              artifact="fslc-linux-x64"
+              expected="d208cd95170a5a63a0b8a0c50ee5ab36c1b9e886ecc1a3358e4b360b3105673c"
+              ;;
+            Linux:aarch64|Linux:arm64)
+              artifact="fslc-linux-arm64"
+              expected="ef7f917285490ad89151ced7269fa7cbfb88694329bda97d7e4b8826d73a4c1b"
+              ;;
+            *)
+              echo "::error::Unsupported OS/arch for pinned fslc 5.5.0: ${os}/${arch}" >&2
+              exit 1
+              ;;
+          esac
+
+          fslc_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/fslc.XXXXXX")"
           base="https://gitlab.com/api/v4/projects/fsl-lang%2Ffsl/packages/generic/fslc/v5.5.0"
-          curl -fsSL "$base/fslc-linux-x64" -o "$HOME/.local/bin/fslc"
-          curl -fsSL "$base/fslc-linux-x64.sha256" -o /tmp/fslc.sha256
-          expected="$(awk '{print $1}' /tmp/fslc.sha256)"
-          actual="$(sha256sum "$HOME/.local/bin/fslc" | awk '{print $1}')"
-          rm -f /tmp/fslc.sha256
-          [ "$expected" = "$actual" ] || { echo "SHA-256 mismatch for fslc" >&2; exit 1; }
-          chmod +x "$HOME/.local/bin/fslc"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/fslc" --version
+          if ! curl -fsSL "${base}/${artifact}" -o "${fslc_dir}/fslc"; then
+            rm -rf "${fslc_dir}"
+            exit 1
+          fi
+          actual="$(sha256sum "${fslc_dir}/fslc" | awk '{print $1}')"
+          if [ "${actual}" != "${expected}" ]; then
+            echo "::error::SHA-256 mismatch for ${artifact}: expected=${expected} actual=${actual}" >&2
+            rm -rf "${fslc_dir}"
+            exit 1
+          fi
+          chmod +x "${fslc_dir}/fslc"
+          echo "${fslc_dir}" >> "$GITHUB_PATH"
+          "${fslc_dir}/fslc" --version
 
       - name: Verify FSL specs
+        shell: bash
         run: |
           set -euo pipefail
-          for f in specs/fsl/*.fsl; do
-            [ -f "$f" ] || continue
+          shopt -s nullglob
+          specs=(specs/fsl/*.fsl)
+          if [ "${#specs[@]}" -eq 0 ]; then
+            echo "::error::no FSL specs found under specs/fsl/" >&2
+            exit 1
+          fi
+          for f in "${specs[@]}"; do
             echo "=== check: $f ==="
             fslc check "$f"
             echo "=== verify (bounded): $f ==="

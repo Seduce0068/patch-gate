@@ -1,0 +1,76 @@
+name: Cross-OS Portability
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 20 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-os-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cross-os-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Configure stable Rust toolchain without mutating global default
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+
+      - name: Check formatting
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        shell: bash
+        run: cargo clippy --locked --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
+
+      - name: Clippy (deny prod unwrap/expect)
+        shell: bash
+        run: cargo clippy --locked --lib --bins -- -D clippy::unwrap_used -D clippy::expect_used
+
+      - name: Build and test
+        shell: bash
+        run: cargo test --locked --verbose
+
+      - name: Smoke test patch-gate binary on bundled patchset hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          cargo build --locked --quiet
+          bin="./target/debug/patch-gate"
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            bin="./target/debug/patch-gate.exe"
+          fi
+          "$bin" --version
+          for spec in patchsets/*/specs/*.spec; do
+            spec_dir="$(dirname "$spec")"
+            while IFS= read -r line || [ -n "$line" ]; do
+              trimmed="${line#"${line%%[![:space:]]*}"}"
+              case "$trimmed" in
+                contract_test=*|contract_test[[:space:]]*=*|protected_file=*|protected_file[[:space:]]*=*)
+                  val="${trimmed#*=}"
+                  val="$(printf '%s\n' "$val" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+                  rel_path="${val%:*}"
+                  sha="${val##*:}"
+                  "$bin" gate3-hash "${spec_dir}/${rel_path}" "$sha"
+                  ;;
+              esac
+            done < "$spec"
+          done

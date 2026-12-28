@@ -15,98 +15,71 @@ concurrency:
 
 jobs:
   rust-and-patchsets:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Install stable Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-          rustup default stable
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Check .rs file size (< 50,000 B)
-        shell: bash
-        run: |
-          set -euo pipefail
-          failed=0
-          while IFS= read -r -d '' f; do
-            case "$f" in *.pb.rs) continue ;; esac
-            size="$(wc -c < "$f" | tr -d '[:space:]')"
-            if [ "$size" -gt 49999 ]; then
-              echo "::error file=${f}::.rs ファイルサイズが上限 49999 B を超過しています (${size} B)"
-              failed=1
-            fi
-          done < <(git ls-files -z -- '*.rs')
-          if [ "$failed" -ne 0 ]; then exit 1; fi
-
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Clippy (deny prod unwrap/expect)
-        run: cargo clippy --locked --lib --bins -- -D clippy::unwrap_used -D clippy::expect_used
-
-      - name: Unit & E2E tests
-        run: cargo test --locked --verbose
-
-      - name: Verify bundled patchset contract hashes
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          cargo build --locked --quiet
-          specs=(patchsets/*/specs/*.spec)
-          if [ "${#specs[@]}" -eq 0 ]; then
-            echo "::error::no bundled patchset .spec files found"
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@1e0332949a80ae1e76070f306adddfb720ae158a # master
+    with:
+      runner: ubuntu-24.04
+      timeout_minutes: 20
+      warn_rs_bytes: 49999
+      max_rs_bytes: 49999
+      deny_prod_unwrap: true
+      wasm_targets: x86_64-pc-windows-gnu
+      extra_gates: |
+        cargo check --locked --target x86_64-pc-windows-gnu --all-targets
+        shopt -s nullglob
+        cargo build --locked --quiet
+        bin="./target/debug/patch-gate"
+        if [ "${RUNNER_OS:-}" = "Windows" ]; then
+          bin="./target/debug/patch-gate.exe"
+        fi
+        specs=(patchsets/*/specs/*.spec)
+        if [ "${#specs[@]}" -eq 0 ]; then
+          echo "::error::no bundled patchset .spec files found"
+          exit 1
+        fi
+        for spec in "${specs[@]}"; do
+          spec_dir="$(dirname "$spec")"
+          declared=$(grep -cE '^[[:space:]]*(contract_test|protected_file)[[:space:]]*=' "$spec" || true)
+          count=0
+          contract_files=()
+          while IFS= read -r line || [ -n "$line" ]; do
+            trimmed="${line#"${line%%[![:space:]]*}"}"
+            case "$trimmed" in
+              contract_test=*|contract_test[[:space:]]*=*|protected_file=*|protected_file[[:space:]]*=*)
+                val="${trimmed#*=}"
+                val="$(printf '%s\n' "$val" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+                case "$val" in
+                  *:*) ;;
+                  *)
+                    echo "::error::malformed hash entry in $spec: $line"
+                    exit 1
+                    ;;
+                esac
+                rel_path="${val%:*}"
+                sha="${val##*:}"
+                if [ -z "$rel_path" ] || [ -z "$sha" ]; then
+                  echo "::error::empty path or hash in $spec: $line"
+                  exit 1
+                fi
+                "$bin" gate3-hash "${spec_dir}/${rel_path}" "$sha"
+                count=$((count + 1))
+                case "$trimmed" in
+                  contract_test=*|contract_test[[:space:]]*=*) contract_files+=("${spec_dir}/${rel_path}") ;;
+                esac
+                ;;
+            esac
+          done < "$spec"
+          if [ "$count" -ne "$declared" ]; then
+            echo "::error::extracted $count of $declared contract_test/protected_file entries from $spec (parser mismatch?)"
             exit 1
           fi
-          for spec in "${specs[@]}"; do
-            spec_dir="$(dirname "$spec")"
-            declared=$(grep -cE '^[[:space:]]*(contract_test|protected_file)[[:space:]]*=' "$spec" || true)
-            count=0
-            contract_files=()
-            while IFS= read -r line || [ -n "$line" ]; do
-              trimmed="${line#"${line%%[![:space:]]*}"}"
-              case "$trimmed" in
-                contract_test=*|contract_test[[:space:]]*=*|protected_file=*|protected_file[[:space:]]*=*)
-                  val="${trimmed#*=}"
-                  val="$(printf '%s\n' "$val" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
-                  case "$val" in
-                    *:*) ;;
-                    *)
-                      echo "::error::malformed hash entry in $spec: $line"
-                      exit 1
-                      ;;
-                  esac
-                  rel_path="${val%:*}"
-                  sha="${val##*:}"
-                  if [ -z "$rel_path" ] || [ -z "$sha" ]; then
-                    echo "::error::empty path or hash in $spec: $line"
-                    exit 1
-                  fi
-                  ./target/debug/patch-gate gate3-hash "${spec_dir}/${rel_path}" "$sha"
-                  count=$((count + 1))
-                  case "$trimmed" in
-                    contract_test=*|contract_test[[:space:]]*=*) contract_files+=("${spec_dir}/${rel_path}") ;;
-                  esac
-                  ;;
-              esac
-            done < "$spec"
-            if [ "$count" -ne "$declared" ]; then
-              echo "::error::extracted $count of $declared contract_test/protected_file entries from $spec (parser mismatch?)"
-              exit 1
-            fi
-            for contract_file in ${contract_files[@]+"${contract_files[@]}"}; do
-              node --check "$contract_file"
-            done
+          for contract_file in ${contract_files[@]+"${contract_files[@]}"}; do
+            node --check "$contract_file"
           done
+        done
 
   lint-gates:
     if: github.event_name == 'pull_request'
-    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@ebbd5615178288be31bd05eeee7e087804ca999e # v1
+    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@1e0332949a80ae1e76070f306adddfb720ae158a # master
     with:
       mode: diff
+      runner: ubuntu-24.04

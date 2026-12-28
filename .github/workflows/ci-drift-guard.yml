@@ -1,0 +1,21 @@
+name: ci-drift-guard
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-drift-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-ci-drift:
+    uses: Seduce0068/workflows/.github/workflows/ci-drift-guard.yml@1e0332949a80ae1e76070f306adddfb720ae158a # master
+    with:
+      expected_workflows_sha: "1e0332949a80ae1e76070f306adddfb720ae158a"
+      runner: ubuntu-24.04

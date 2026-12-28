@@ -54,23 +54,40 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn strip_home_relative_prefix(raw: &str) -> Option<&str> {
+    raw.strip_prefix("~/")
+        .or_else(|| raw.strip_prefix("~\\"))
+        .or_else(|| raw.strip_prefix("$HOME/"))
+        .or_else(|| raw.strip_prefix("$HOME\\"))
+        .or_else(|| raw.strip_prefix("${HOME}/"))
+        .or_else(|| raw.strip_prefix("${HOME}\\"))
+        .or_else(|| raw.strip_prefix("%USERPROFILE%/"))
+        .or_else(|| raw.strip_prefix("%USERPROFILE%\\"))
+}
+
+fn join_cross_platform(base: &Path, rest: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for segment in rest.split(['/', '\\']) {
+        if !segment.is_empty() {
+            out.push(segment);
+        }
+    }
+    out
+}
+
 fn expand_path_with_home(
     base_dir: &Path,
     raw: &str,
     home: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    if let Some(rest) = raw
-        .strip_prefix("~/")
-        .or_else(|| raw.strip_prefix("$HOME/"))
-        .or_else(|| raw.strip_prefix("${HOME}/"))
-    {
+    if let Some(rest) = strip_home_relative_prefix(raw) {
         let h = home.ok_or_else(|| {
             format!(
                 "cannot expand home-relative path '{}': HOME/USERPROFILE is not set",
                 raw
             )
         })?;
-        return Ok(h.join(rest));
+        return Ok(join_cross_platform(h, rest));
     }
     let p = PathBuf::from(raw);
     if p.is_absolute() {
@@ -343,10 +360,7 @@ impl Manifest {
                     }
                     let mut expanded = parts;
                     if let Some(first) = expanded.first_mut() {
-                        if first.starts_with("~/")
-                            || first.starts_with("$HOME/")
-                            || first.starts_with("${HOME}/")
-                        {
+                        if strip_home_relative_prefix(first).is_some() {
                             let expanded_bin = expand_path(base_dir, first)
                                 .map_err(|e| format!("{}:{}: {}", path.display(), idx + 1, e))?;
                             *first = expanded_bin.display().to_string();
@@ -767,24 +781,41 @@ mod tests {
         let base = Path::new("/tmp/manifest-base");
         let home = Path::new("/home/tester");
 
+        for raw in [
+            "~/pkg",
+            "~\\pkg",
+            "$HOME/pkg",
+            "$HOME\\pkg",
+            "${HOME}/pkg",
+            "${HOME}\\pkg",
+            "%USERPROFILE%/pkg",
+            "%USERPROFILE%\\pkg",
+        ] {
+            assert_eq!(
+                expand_path_with_home(base, raw, Some(home)).unwrap(),
+                home.join("pkg"),
+                "failed to expand {raw}"
+            );
+        }
         assert_eq!(
-            expand_path_with_home(base, "~/pkg", Some(home)).unwrap(),
-            PathBuf::from("/home/tester/pkg")
-        );
-        assert_eq!(
-            expand_path_with_home(base, "$HOME/pkg", Some(home)).unwrap(),
-            PathBuf::from("/home/tester/pkg")
-        );
-        assert_eq!(
-            expand_path_with_home(base, "${HOME}/pkg", Some(home)).unwrap(),
-            PathBuf::from("/home/tester/pkg")
+            expand_path_with_home(base, "%USERPROFILE%\\a\\b/c", Some(home)).unwrap(),
+            home.join("a").join("b").join("c")
         );
         assert_eq!(
             expand_path_with_home(base, "rel/spec", None).unwrap(),
-            PathBuf::from("/tmp/manifest-base/rel/spec")
+            base.join("rel/spec")
         );
 
-        for raw in ["~/pkg", "$HOME/pkg", "${HOME}/pkg"] {
+        for raw in [
+            "~/pkg",
+            "~\\pkg",
+            "$HOME/pkg",
+            "$HOME\\pkg",
+            "${HOME}/pkg",
+            "${HOME}\\pkg",
+            "%USERPROFILE%/pkg",
+            "%USERPROFILE%\\pkg",
+        ] {
             let err = expand_path_with_home(base, raw, None).unwrap_err();
             assert!(
                 err.contains("HOME/USERPROFILE is not set"),

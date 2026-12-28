@@ -20,7 +20,7 @@
 | `13` | `PROTECTED_FILE_MODIFIED` | 契約テスト・保護対象ファイルの SHA-256 不一致 |
 | `14` | `COMMAND_FAILED` | ビルド・テストコマンド失敗 |
 | `15` | `READINESS_FAILED_ROLLED_BACK` | 切替後 readiness 失敗（旧世代へ自動ロールバック済） |
-| `16` | `LOCK_BUSY` | 排他ロックファイル既存（同時昇格を防止） |
+| `16` | `LOCK_BUSY` | 排他ロック（`flock`）競合（他プロセスが昇格ロックを保持中） |
 | `17` | `CROSS_DEVICE_LINK` | 親ディレクトリと切替先が異なるファイルシステム（`st_dev` 不一致） |
 | `18` | `UPSTREAM_PIN_MISMATCH` | `pinned_commit` または `pinned_sha256` と不一致 |
 | `19` | `UPSTREAM_SIGNATURE_INVALID` | `verify_signature = true` 時に `git verify-commit HEAD` 失敗 |
@@ -56,7 +56,8 @@ patch-gate prepare-fix <repo> <old_ref> <new_ref> <spec_file> <reason> <out_md>
 ## ログ・排他ロック運用
 
 - **実行ログ（`--log-file <path>`）**: 追記専用（`create(true).append(true)`）のプレーンテキスト 1 行ログを出力します。CLI 本体にローテーション機能はないため、定期実行時は `logrotate`（`copytruncate` 指定）または実行単位の日時付きファイル名で管理してください。
-- **排他ロック（`gate4` / `LOCK_BUSY` 終了コード `16`）**: `gate4` は `O_CREAT | O_EXCL` で `<lock_file>` を作成し `pid=<PID>` を書き込んだ後、正常終了・エラー終了時に `Drop` で自動削除します。`SIGKILL` や電源断で古いロックが残留した場合は、ロックファイル内の PID が稼働中の `patch-gate` プロセスでないことを確認してから手動で削除してください。
+- **排他ロック（`gate4` / `LOCK_BUSY` 終了コード `16`）**: `gate4` は `<lock_file>` を開いて OS の排他ファイルロック（`File::try_lock()` / `flock`）を取得し、`pid=<PID>` を書き込みます。正常終了・エラー終了時は `Drop` でロックのみ解放し、`SIGKILL` や電源断時は OS カーネルがプロセス終了と同時にロックを自動解放します。古典的な `flock` + `unlink` の inode 競合（2 プロセスが別 inode に同時ロックを取得してしまうレース）を防ぐため、ロックファイル自体はディスク上に残す設計です。**稼働中・待機中を問わず `<lock_file>` を手動で削除（`rm` / `unlink`）しないでください。**
+- **プラットフォーム対応**: `hash-file` / `gate0` / `gate1` / `gate2` / `gate3-hash` / `check` / `prepare-fix` は Unix / Windows のクロスプラットフォームで動作します。`gate4`（OS `flock` + `st_dev` 同一 FS 検証 + symlink 原子的切替）は Unix プラットフォーム専用であり、非 Unix 環境では Fail-Closed でエラー終了（終了コード `2`）します。
 
 ## 同梱 Patchset（DSH 用）
 
@@ -88,8 +89,8 @@ In `kind = "npm_dir"` mode, `patch-gate` runs fail-closed:
 
 1. **Gate 0**: Resolves `target_dir` (or `target_dir_fallback`) and verifies `package.json` exists and matches the required `pinned_sha256`.
 2. **Gate 3a**: Verifies SHA-256 of every `contract_test` / `protected_file` listed in `spec_file` before touching the target directory.
-3. **Gate 1**: Strictly applies `patch_file` (`git apply`), or confirms idempotency via reverse-check if already applied (`CONFLICT` exits `10`).
-4. **Gate 3b**: Executes each `contract_test` with `test_runner` (default `node`) passing the resolved package directory as `argv[1]` (`COMMAND_FAILED` exits `14`).
+3. **Gate 1**: Strictly applies `patch_file` (`git apply`), or confirms idempotency via reverse-check if already applied when `apply_patch = true` (`CONFLICT` exits `10`; `ALREADY_UPSTREAMED_CANDIDATE` exits `11` when `apply_patch = false`). If newly applied and `build_cmd` is configured, runs `build_cmd` with a timeout and automatically rolls back the patch (`git apply --reverse`) on build failure/timeout (`COMMAND_FAILED` exits `14`, or exits `2` fail-closed if rollback itself fails/times out leaving `target_dir` dirty).
+4. **Gate 3b**: Executes each `contract_test` with `test_runner` (default `node`) passing the resolved package directory as `argv[1]` (`COMMAND_FAILED` exits `14`). If a newly applied patch fails a contract test, `patch-gate` rolls back via `git apply --reverse` (and runs `build_cmd` again if a build had run), failing closed with exit code `2` if rollback or post-rollback rebuild fails/times out.
 
 ## 機械可読サマリ出力（`--summary-json <path>`）
 

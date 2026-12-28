@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use patch_gate::{
     gate3_run_command_with_timeout, gate4_atomic_promote, gate4_atomic_promote_with_timeout,
     manifest::Manifest, run_npm_dir_manifest_check_with_timeout, sha256_file, GateOutcome, Logger,
