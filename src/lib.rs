@@ -11,9 +11,17 @@ use std::os::unix::fs::{self as unix_fs, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+const PROCESS_GROUP_TERM_GRACE: Duration = Duration::from_millis(200);
+#[cfg(unix)]
+const PROCESS_GROUP_KILL_REAP_GRACE: Duration = Duration::from_millis(500);
+const PIPE_DRAIN_MIN_GRACE: Duration = Duration::from_millis(100);
+const PIPE_DRAIN_AFTER_KILL_GRACE: Duration = Duration::from_millis(500);
 
 /// Default timeout for Gate 1 build and post-rollback rebuild command execution.
 pub const DEFAULT_GATE1_BUILD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -113,33 +121,133 @@ enum CommandRunResult {
     TimedOut,
 }
 
+struct PipeReader {
+    rx: mpsc::Receiver<Vec<u8>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PipeReader {
+    fn spawn<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut reader) = pipe {
+                let _ = reader.read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        });
+        Self {
+            rx,
+            handle: Some(handle),
+        }
+    }
+
+    fn collect_until(&mut self, deadline: Instant) -> Option<Vec<u8>> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match self.rx.recv_timeout(remaining) {
+            Ok(buf) => {
+                if let Some(handle) = self.handle.take() {
+                    let _ = handle.join();
+                }
+                Some(buf)
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn signal_process_group(pgid: u32, signal: &str) -> Option<bool> {
+    if pgid == 0 {
+        return None;
+    }
+    let target = format!("-{pgid}");
+    for bin in ["kill", "/bin/kill", "/usr/bin/kill"] {
+        match Command::new(bin)
+            .args(["-s", signal, "--", &target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(status) => return Some(status.success()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn process_group_alive(pgid: u32) -> bool {
+    matches!(signal_process_group(pgid, "0"), Some(true))
+}
+
+#[cfg(unix)]
+fn terminate_child_and_group(child: &mut std::process::Child, already_reaped: bool) {
+    let pgid = child.id();
+    let mut reaped = already_reaped;
+    let poll_interval = Duration::from_millis(10);
+
+    let _ = signal_process_group(pgid, "TERM");
+
+    let term_deadline = Instant::now() + PROCESS_GROUP_TERM_GRACE;
+    loop {
+        if !reaped && matches!(child.try_wait(), Ok(Some(_))) {
+            reaped = true;
+        }
+        if reaped && !process_group_alive(pgid) {
+            return;
+        }
+        let now = Instant::now();
+        if now >= term_deadline {
+            break;
+        }
+        std::thread::sleep(poll_interval.min(term_deadline.saturating_duration_since(now)));
+    }
+
+    let _ = signal_process_group(pgid, "KILL");
+    if !reaped {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    let kill_deadline = Instant::now() + PROCESS_GROUP_KILL_REAP_GRACE;
+    while process_group_alive(pgid) {
+        let now = Instant::now();
+        if now >= kill_deadline {
+            break;
+        }
+        std::thread::sleep(poll_interval.min(kill_deadline.saturating_duration_since(now)));
+    }
+}
+
+#[cfg(not(unix))]
+fn terminate_child_and_group(child: &mut std::process::Child, already_reaped: bool) {
+    if !already_reaped {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
 ) -> Result<CommandRunResult, std::io::Error> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
 
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let stdout_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut out) = stdout_pipe {
-            let _ = std::io::Read::read_to_end(&mut out, &mut buf);
-        }
-        buf
-    });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut err) = stderr_pipe {
-            let _ = std::io::Read::read_to_end(&mut err, &mut buf);
-        }
-        buf
-    });
+    let mut stdout_reader = PipeReader::spawn(child.stdout.take());
+    let mut stderr_reader = PipeReader::spawn(child.stderr.take());
 
     let start = Instant::now();
     let poll_interval = Duration::from_millis(10);
@@ -147,27 +255,48 @@ fn run_command_with_timeout(
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let stdout = stdout_thread.join().unwrap_or_default();
-                let stderr = stderr_thread.join().unwrap_or_default();
-                return Ok(CommandRunResult::Exited(std::process::Output {
-                    status,
-                    stdout,
-                    stderr,
-                }));
+                let remaining = timeout.saturating_sub(start.elapsed());
+                let drain_deadline = Instant::now() + remaining.max(PIPE_DRAIN_MIN_GRACE);
+                let stdout = stdout_reader.collect_until(drain_deadline);
+                let stderr = stderr_reader.collect_until(drain_deadline);
+                match (stdout, stderr) {
+                    (Some(stdout), Some(stderr)) => {
+                        return Ok(CommandRunResult::Exited(std::process::Output {
+                            status,
+                            stdout,
+                            stderr,
+                        }));
+                    }
+                    (stdout_opt, stderr_opt) => {
+                        terminate_child_and_group(&mut child, true);
+                        let cleanup_deadline = Instant::now() + PIPE_DRAIN_AFTER_KILL_GRACE;
+                        if stdout_opt.is_none() {
+                            let _ = stdout_reader.collect_until(cleanup_deadline);
+                        }
+                        if stderr_opt.is_none() {
+                            let _ = stderr_reader.collect_until(cleanup_deadline);
+                        }
+                        return Ok(CommandRunResult::TimedOut);
+                    }
+                }
             }
             Ok(None) => {
                 let elapsed = start.elapsed();
                 if elapsed >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    terminate_child_and_group(&mut child, false);
+                    let cleanup_deadline = Instant::now() + PIPE_DRAIN_AFTER_KILL_GRACE;
+                    let _ = stdout_reader.collect_until(cleanup_deadline);
+                    let _ = stderr_reader.collect_until(cleanup_deadline);
                     return Ok(CommandRunResult::TimedOut);
                 }
                 let remaining = timeout.saturating_sub(elapsed);
                 std::thread::sleep(poll_interval.min(remaining));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_child_and_group(&mut child, false);
+                let cleanup_deadline = Instant::now() + PIPE_DRAIN_AFTER_KILL_GRACE;
+                let _ = stdout_reader.collect_until(cleanup_deadline);
+                let _ = stderr_reader.collect_until(cleanup_deadline);
                 return Err(e);
             }
         }
