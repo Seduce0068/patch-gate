@@ -1,14 +1,16 @@
 fsl 5
-// Grounded in src/lib.rs (run_npm_dir_manifest_check_with_timeout) and README.md.
-// Models standalone npm_dir mode: Gate 0 -> Gate 3a -> Gate 1 (in-place apply or
-// idempotent already-present continuation when apply_patch=true) -> optional build_cmd
-// -> Gate 3b contract tests, including reverse-patch rollback, post-rollback rebuild,
-// and fail-closed exit code 2 when rollback leaves target_dir dirty.
+// Grounded in src/manifest.rs (Manifest::load), src/lib.rs
+// (run_npm_dir_manifest_check_with_timeout), src/main.rs, and README.md.
+// Models standalone npm_dir mode: manifest validation -> Gate 0 -> Gate 3a -> Gate 1
+// (in-place apply or idempotent already-present continuation when apply_patch=true)
+// -> optional build_cmd -> Gate 3b contract tests, including reverse-patch rollback,
+// post-rollback rebuild, and fail-closed exit code 2 when rollback leaves target_dir dirty.
 spec NpmDirPipeline {
   number ExitCode
 
   enum NpmStage {
     Init,
+    ManifestRejected,
     Gate0Passed,
     Gate3aPassed,
     Gate1AppliedNew,
@@ -58,11 +60,11 @@ spec NpmDirPipeline {
     exit_code = 18
   }
 
-  @requirement("NPM-3", "Gate 0: npm_dir で verify_signature=true は終了コード 19 で拒否する")
-  action fail_gate0_sig() {
+  @requirement("NPM-3", "Manifest 読込: npm_dir で verify_signature=true は終了コード 2 で拒否する")
+  action fail_manifest_sig() {
     requires stage == Init
-    stage = HaltedFailClosed
-    exit_code = 19
+    stage = ManifestRejected
+    exit_code = 2
   }
 
   @requirement("NPM-4", "Gate 3a: 保護ファイル・契約テストの SHA-256 一致で Gate3aPassed へ遷移する")
@@ -243,11 +245,26 @@ spec NpmDirPipeline {
   @requirement("NPM-INV-7", "各進行ステージはフラグおよび終了コードと整合する")
   invariant StageFlagConsistency {
     (stage == Init => (upstream_verified == false and protected_verified == false and newly_applied == false and patch_present_on_disk == false and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 0))
+    and (stage == ManifestRejected => (upstream_verified == false and protected_verified == false and newly_applied == false and patch_present_on_disk == false and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 2))
     and (stage == Gate0Passed => (upstream_verified == true and protected_verified == false and newly_applied == false and patch_present_on_disk == false and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 0))
     and (stage == Gate3aPassed => (upstream_verified == true and protected_verified == true and newly_applied == false and patch_present_on_disk == false and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 0))
     and (stage == Gate1AppliedNew => (upstream_verified == true and protected_verified == true and newly_applied == true and patch_present_on_disk == true and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 0))
     and (stage == Gate1AlreadyPresent => (upstream_verified == true and protected_verified == true and newly_applied == false and patch_present_on_disk == true and build_ran == false and target_dirty == false and contracts_passed == false and exit_code == 0))
     and (stage == Built => (upstream_verified == true and protected_verified == true and newly_applied == true and patch_present_on_disk == true and target_dirty == false and contracts_passed == false and exit_code == 0))
+  }
+
+  @requirement("NPM-INV-8", "ManifestRejected は本文検証前に全フラグ false・終了コード 2 で停止する")
+  invariant ManifestRejectedExitsWithCode2 {
+    stage == ManifestRejected => (
+      upstream_verified == false
+      and protected_verified == false
+      and newly_applied == false
+      and patch_present_on_disk == false
+      and build_ran == false
+      and target_dirty == false
+      and contracts_passed == false
+      and exit_code == 2
+    )
   }
 }
 
