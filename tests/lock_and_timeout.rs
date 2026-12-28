@@ -1,6 +1,6 @@
 use patch_gate::{
     gate3_run_command_with_timeout, gate4_atomic_promote, gate4_atomic_promote_with_timeout,
-    GateOutcome, Logger,
+    manifest::Manifest, run_npm_dir_manifest_check_with_timeout, sha256_file, GateOutcome, Logger,
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -261,6 +261,203 @@ fn test_gate4_initial_promote_readiness_timeout_removes_symlink_and_releases_loc
         .unwrap();
     probe.try_lock().unwrap();
     drop(probe);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_gate1_build_cmd_timeout_kills_child_and_rolls_back_patch() {
+    let dir = unique_tmp_dir("gate1-build-timeout");
+    let pkg_dir = dir.join("pkg");
+    let ps_dir = dir.join("patchset");
+    fs::create_dir_all(pkg_dir.join("src")).unwrap();
+    fs::create_dir_all(ps_dir.join("patches")).unwrap();
+    fs::create_dir_all(ps_dir.join("specs")).unwrap();
+    fs::create_dir_all(ps_dir.join("tests")).unwrap();
+
+    fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+    let pkg_sha = sha256_file(&pkg_dir.join("package.json")).unwrap();
+    fs::write(pkg_dir.join("src/index.ts"), "export const v = 1;\n").unwrap();
+    fs::write(
+        ps_dir.join("patches/0001-v2.patch"),
+        "--- a/src/index.ts\n+++ b/src/index.ts\n@@ -1 +1 @@\n-export const v = 1;\n+export const v = 2;\n",
+    )
+    .unwrap();
+
+    let test_script = ps_dir.join("tests/check.sh");
+    fs::write(&test_script, "#!/bin/sh\nexit 0\n").unwrap();
+    let test_sha = sha256_file(&test_script).unwrap();
+    fs::write(
+        ps_dir.join("specs/0001-v2.spec"),
+        format!(
+            "id = \"0001-v2\"\npatch_file = \"../patches/0001-v2.patch\"\nwhy = \"Bump v\"\ncontract_test = \"../tests/check.sh:{}\"\n",
+            test_sha
+        ),
+    )
+    .unwrap();
+
+    let mf_path = ps_dir.join("manifest.toml");
+    fs::write(
+        &mf_path,
+        format!(
+            "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\npinned_sha256 = \"{}\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001-v2.spec\"\nbuild_cmd = \"sleep 10\"\ntest_runner = \"sh\"\napply_patch = true\n",
+            pkg_sha,
+            pkg_dir.display()
+        ),
+    )
+    .unwrap();
+
+    let mf = Manifest::load(&mf_path).unwrap();
+    let log_file = dir.join("gate.log");
+    let mut logger = Logger::new(Some(&log_file)).unwrap();
+
+    let start = Instant::now();
+    let outcome = run_npm_dir_manifest_check_with_timeout(
+        &mf,
+        Duration::from_millis(150),
+        Duration::from_secs(5),
+        &mut logger,
+    )
+    .unwrap();
+    let elapsed = start.elapsed();
+
+    match outcome {
+        GateOutcome::CommandFailed(msg) => {
+            assert!(
+                msg.contains("build_cmd `sleep 10` timed out after 150ms"),
+                "unexpected timeout message: {msg}"
+            );
+        }
+        other => panic!(
+            "expected CommandFailed on build_cmd timeout, got {:?}",
+            other
+        ),
+    }
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "timed out build_cmd took too long to abort: {:?}",
+        elapsed
+    );
+    // Patch must be rolled back after build_cmd timeout.
+    assert!(fs::read_to_string(pkg_dir.join("src/index.ts"))
+        .unwrap()
+        .contains("v = 1"));
+
+    drop(logger);
+    let log_text = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        log_text.contains("gate1: ROLLED_BACK patch after build_cmd failure"),
+        "expected rollback log, got:\n{log_text}"
+    );
+    assert!(
+        log_text.contains("gate1: COMMAND_TIMED_OUT build_cmd `sleep 10` timed out after 150ms"),
+        "expected timeout log, got:\n{log_text}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_gate1_post_rollback_rebuild_timeout_fails_closed() {
+    let dir = unique_tmp_dir("gate1-rebuild-timeout");
+    let pkg_dir = dir.join("pkg");
+    let ps_dir = dir.join("patchset");
+    fs::create_dir_all(pkg_dir.join("src")).unwrap();
+    fs::create_dir_all(pkg_dir.join("lib")).unwrap();
+    fs::create_dir_all(ps_dir.join("patches")).unwrap();
+    fs::create_dir_all(ps_dir.join("specs")).unwrap();
+    fs::create_dir_all(ps_dir.join("tests")).unwrap();
+
+    fs::write(pkg_dir.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+    let pkg_sha = sha256_file(&pkg_dir.join("package.json")).unwrap();
+    fs::write(pkg_dir.join("src/index.ts"), "export const v = 1;\n").unwrap();
+    fs::write(pkg_dir.join("lib/client.js"), "exports.v = 1;\n").unwrap();
+    fs::write(
+        ps_dir.join("patches/0001-v2.patch"),
+        "--- a/src/index.ts\n+++ b/src/index.ts\n@@ -1 +1 @@\n-export const v = 1;\n+export const v = 2;\n",
+    )
+    .unwrap();
+
+    // Contract test fails so rollback + post-rollback rebuild is triggered.
+    let test_script = ps_dir.join("tests/check.sh");
+    fs::write(&test_script, "#!/bin/sh\nexit 1\n").unwrap();
+    let test_sha = sha256_file(&test_script).unwrap();
+    fs::write(
+        ps_dir.join("specs/0001-v2.spec"),
+        format!(
+            "id = \"0001-v2\"\npatch_file = \"../patches/0001-v2.patch\"\nwhy = \"Bump v\"\ncontract_test = \"../tests/check.sh:{}\"\n",
+            test_sha
+        ),
+    )
+    .unwrap();
+
+    // Succeeds on first run, then hangs via `exec sleep 10` on post-rollback rebuild.
+    let marker = dir.join("first-build-done");
+    let build_sh = ps_dir.join("build.sh");
+    fs::write(
+        &build_sh,
+        format!(
+            "#!/bin/sh\nif [ -f \"{}\" ]; then\n  exec sleep 10\nfi\ntouch \"{}\"\necho 'exports.v = 2;' > lib/client.js\n",
+            marker.display(),
+            marker.display()
+        ),
+    )
+    .unwrap();
+
+    let mf_path = ps_dir.join("manifest.toml");
+    fs::write(
+        &mf_path,
+        format!(
+            "schema_version = 1\n[upstream]\nname = \"demo\"\nkind = \"npm_dir\"\npinned_sha256 = \"{}\"\nverify_signature = false\ntarget_dir = \"{}\"\nspec_file = \"specs/0001-v2.spec\"\nbuild_cmd = \"sh {}\"\ntest_runner = \"sh\"\napply_patch = true\n",
+            pkg_sha,
+            pkg_dir.display(),
+            build_sh.display()
+        ),
+    )
+    .unwrap();
+
+    let mf = Manifest::load(&mf_path).unwrap();
+    let log_file = dir.join("gate.log");
+    let mut logger = Logger::new(Some(&log_file)).unwrap();
+
+    let start = Instant::now();
+    let err = run_npm_dir_manifest_check_with_timeout(
+        &mf,
+        Duration::from_millis(200),
+        Duration::from_secs(5),
+        &mut logger,
+    )
+    .unwrap_err();
+    let elapsed = start.elapsed();
+
+    assert!(
+        err.contains("rollback failed"),
+        "expected fail-closed rollback error, got: {err}"
+    );
+    assert!(
+        err.contains("post-rollback build_cmd") && err.contains("timed out after 200ms"),
+        "expected post-rollback build_cmd timeout detail, got: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "timed out post-rollback rebuild took too long to abort: {:?}",
+        elapsed
+    );
+    // Source patch was rolled back before rebuild hung.
+    assert!(fs::read_to_string(pkg_dir.join("src/index.ts"))
+        .unwrap()
+        .contains("v = 1"));
+
+    drop(logger);
+    let log_text = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        log_text.contains("gate1: ROLLBACK_REBUILD_TIMED_OUT post-rollback build_cmd"),
+        "expected rebuild timeout log, got:\n{log_text}"
+    );
+    assert!(
+        log_text.contains("timed out after 200ms"),
+        "expected timeout ms in log, got:\n{log_text}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

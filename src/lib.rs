@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Default timeout for Gate 1 build and post-rollback rebuild command execution.
+pub const DEFAULT_GATE1_BUILD_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Default timeout for Gate 3 command execution (build / contract tests).
 pub const DEFAULT_GATE3_COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -867,9 +870,27 @@ pub fn run_spec_check(
 }
 
 /// Orchestrate Gate 0 (npm_dir package presence/pin) -> Gate 3a (protected contract test hashes)
-/// -> Gate 1 (strict patch apply / idempotent reverse check) -> Gate 3b (execute contract tests).
+/// -> Gate 1 (strict patch apply / idempotent reverse check + build_cmd) -> Gate 3b (execute contract tests)
+/// with [`DEFAULT_GATE1_BUILD_TIMEOUT`] and [`DEFAULT_GATE3_COMMAND_TIMEOUT`].
 pub fn run_npm_dir_manifest_check(
     manifest: &Manifest,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
+    run_npm_dir_manifest_check_with_timeout(
+        manifest,
+        DEFAULT_GATE1_BUILD_TIMEOUT,
+        DEFAULT_GATE3_COMMAND_TIMEOUT,
+        logger,
+    )
+}
+
+/// Orchestrate Gate 0 (npm_dir package presence/pin) -> Gate 3a (protected contract test hashes)
+/// -> Gate 1 (strict patch apply / idempotent reverse check + build_cmd) -> Gate 3b (execute contract tests)
+/// with explicit timeouts for Gate 1 (`build_cmd` and post-rollback rebuild) and Gate 3b (contract tests).
+pub fn run_npm_dir_manifest_check_with_timeout(
+    manifest: &Manifest,
+    build_timeout: Duration,
+    contract_timeout: Duration,
     logger: &mut Logger,
 ) -> Result<GateOutcome, String> {
     if manifest.upstream_kind != manifest::UpstreamKind::NpmDir {
@@ -938,23 +959,32 @@ pub fn run_npm_dir_manifest_check(
         logger.log(&format!("gate1: ROLLED_BACK patch after {stage} failure"));
         if rebuild {
             if let Some(ref cmd_parts) = manifest.build_cmd {
-                match Command::new(&cmd_parts[0])
-                    .args(&cmd_parts[1..])
-                    .current_dir(&target_dir)
-                    .output()
-                {
-                    Ok(bo) if bo.status.success() => {
+                let mut cmd = Command::new(&cmd_parts[0]);
+                cmd.args(&cmd_parts[1..]).current_dir(&target_dir);
+                match run_command_with_timeout(&mut cmd, build_timeout) {
+                    Ok(CommandRunResult::Exited(bo)) if bo.status.success() => {
                         logger.log("gate1: REBUILT target_dir after patch rollback");
                     }
-                    Ok(bo) => {
+                    Ok(CommandRunResult::Exited(bo)) => {
                         let stderr = String::from_utf8_lossy(&bo.stderr).trim().to_string();
+                        let stdout = String::from_utf8_lossy(&bo.stdout).trim().to_string();
+                        let detail = if !stderr.is_empty() { stderr } else { stdout };
                         let err = format!(
                             "post-rollback build_cmd `{}` failed (exit={:?}): {}",
                             cmd_parts.join(" "),
                             bo.status.code(),
-                            stderr
+                            detail
                         );
                         logger.log(&format!("gate1: ROLLBACK_REBUILD_FAILED {err}"));
+                        return Err(err);
+                    }
+                    Ok(CommandRunResult::TimedOut) => {
+                        let err = format!(
+                            "post-rollback build_cmd `{}` timed out after {}ms",
+                            cmd_parts.join(" "),
+                            build_timeout.as_millis()
+                        );
+                        logger.log(&format!("gate1: ROLLBACK_REBUILD_TIMED_OUT {err}"));
                         return Err(err);
                     }
                     Err(e) => {
@@ -979,12 +1009,10 @@ pub fn run_npm_dir_manifest_check(
                 cmd_parts.join(" "),
                 target_dir.display()
             ));
-            let out = match Command::new(&cmd_parts[0])
-                .args(&cmd_parts[1..])
-                .current_dir(&target_dir)
-                .output()
-            {
-                Ok(o) => o,
+            let mut cmd = Command::new(&cmd_parts[0]);
+            cmd.args(&cmd_parts[1..]).current_dir(&target_dir);
+            let run_res = match run_command_with_timeout(&mut cmd, build_timeout) {
+                Ok(r) => r,
                 Err(e) => {
                     let rb_res = rollback_patch(logger, "build_cmd", false);
                     let base = format!("failed to run build_cmd '{}': {}", cmd_parts[0], e);
@@ -994,18 +1022,34 @@ pub fn run_npm_dir_manifest_check(
                     };
                 }
             };
-            if !out.status.success() {
+            let fail_info = match run_res {
+                CommandRunResult::Exited(out) if out.status.success() => None,
+                CommandRunResult::Exited(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let detail = if !stderr.is_empty() { stderr } else { stdout };
+                    Some((
+                        "gate1: COMMAND_FAILED",
+                        format!(
+                            "build_cmd `{}` failed (exit={:?}): {}",
+                            cmd_parts.join(" "),
+                            out.status.code(),
+                            detail
+                        ),
+                    ))
+                }
+                CommandRunResult::TimedOut => Some((
+                    "gate1: COMMAND_TIMED_OUT",
+                    format!(
+                        "build_cmd `{}` timed out after {}ms",
+                        cmd_parts.join(" "),
+                        build_timeout.as_millis()
+                    ),
+                )),
+            };
+            if let Some((log_tag, msg)) = fail_info {
                 let rb_res = rollback_patch(logger, "build_cmd", false);
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let detail = if !stderr.is_empty() { stderr } else { stdout };
-                let msg = format!(
-                    "build_cmd `{}` failed (exit={:?}): {}",
-                    cmd_parts.join(" "),
-                    out.status.code(),
-                    detail
-                );
-                logger.log(&format!("gate1: COMMAND_FAILED {}", msg));
+                logger.log(&format!("{log_tag} {msg}"));
                 if let Err(rb_err) = rb_res {
                     return Err(format!(
                         "{msg}; rollback failed (target_dir dirty): {rb_err}"
@@ -1028,7 +1072,7 @@ pub fn run_npm_dir_manifest_check(
         ));
         let mut cmd = Command::new(runner);
         cmd.arg(test_path).arg(&target_dir);
-        let run_res = match run_command_with_timeout(&mut cmd, DEFAULT_GATE3_COMMAND_TIMEOUT) {
+        let run_res = match run_command_with_timeout(&mut cmd, contract_timeout) {
             Ok(r) => r,
             Err(e) => {
                 let base = format!("failed to run contract test runner '{}': {}", runner, e);
@@ -1056,7 +1100,7 @@ pub fn run_npm_dir_manifest_check(
             CommandRunResult::TimedOut => Some(format!(
                 "contract test {} timed out after {}ms",
                 test_path.display(),
-                DEFAULT_GATE3_COMMAND_TIMEOUT.as_millis()
+                contract_timeout.as_millis()
             )),
         };
         if let Some(msg) = fail_msg {
