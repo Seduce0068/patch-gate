@@ -459,6 +459,13 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(out)
 }
 
+fn git_with_fsmonitor_disabled(current_dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(current_dir)
+        .args(["-c", "core.fsmonitor=false"]);
+    cmd
+}
+
 /// Gate 1: Strict patch check using `git apply --check` default context matching
 /// (no `--3way`, `--ignore-space-change`, or `-C<n>` relaxation).
 pub fn gate1_strict_apply(
@@ -470,8 +477,7 @@ pub fn gate1_strict_apply(
     let abs_patch = fs::canonicalize(patch_file)
         .map_err(|e| format!("patch not found {}: {}", patch_file.display(), e))?;
 
-    let check = Command::new("git")
-        .current_dir(worktree)
+    let check = git_with_fsmonitor_disabled(worktree)
         .args(["apply", "--check", "--verbose"])
         .arg(&abs_patch)
         .output()
@@ -480,8 +486,7 @@ pub fn gate1_strict_apply(
     if check.status.success() {
         logger.log(&format!("gate1: PASS strict check {}", abs_patch.display()));
         if apply_on_pass {
-            let apply = Command::new("git")
-                .current_dir(worktree)
+            let apply = git_with_fsmonitor_disabled(worktree)
                 .args(["apply"])
                 .arg(&abs_patch)
                 .output()
@@ -496,8 +501,7 @@ pub fn gate1_strict_apply(
     }
 
     let check_err = String::from_utf8_lossy(&check.stderr).trim().to_string();
-    let reverse = Command::new("git")
-        .current_dir(worktree)
+    let reverse = git_with_fsmonitor_disabled(worktree)
         .args(["apply", "--reverse", "--check"])
         .arg(&abs_patch)
         .output()
@@ -551,8 +555,7 @@ pub fn gate2_watched_symbols(
         // watched path missing from both ends of the range must fail closed.
         let mut missing = Vec::new();
         for git_ref in [old_ref, new_ref] {
-            let output = Command::new("git")
-                .current_dir(repo)
+            let output = git_with_fsmonitor_disabled(repo)
                 .args(["cat-file", "-e", &format!("{}:{}", git_ref, wf.file)])
                 .output()
                 .map_err(|e| format!("failed to execute git cat-file: {}", e))?;
@@ -574,8 +577,7 @@ pub fn gate2_watched_symbols(
             ));
         }
 
-        let output = Command::new("git")
-            .current_dir(repo)
+        let output = git_with_fsmonitor_disabled(repo)
             .args([
                 "diff",
                 "--no-ext-diff",
@@ -1087,11 +1089,8 @@ pub fn run_npm_dir_manifest_check_with_timeout(
             logger.log(&format!("gate1: ROLLBACK_FAILED {err}"));
             err
         })?;
-        let mut rev_cmd = Command::new("git");
-        rev_cmd
-            .current_dir(&target_dir)
-            .args(["apply", "--reverse"])
-            .arg(&abs_patch);
+        let mut rev_cmd = git_with_fsmonitor_disabled(&target_dir);
+        rev_cmd.args(["apply", "--reverse"]).arg(&abs_patch);
         match run_command_with_timeout(&mut rev_cmd, build_timeout) {
             Ok(CommandRunResult::Exited(rev)) if rev.status.success() => {}
             Ok(CommandRunResult::Exited(rev)) => {

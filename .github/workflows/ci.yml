@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   rust-and-patchsets:
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@1e0332949a80ae1e76070f306adddfb720ae158a # master
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@53f48f1dd3d6a3fc524966a389fc640fe9fd515d # v1
     with:
       runner: ubuntu-24.04
       timeout_minutes: 20
@@ -79,7 +79,7 @@ jobs:
 
   lint-gates:
     if: github.event_name == 'pull_request'
-    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@1e0332949a80ae1e76070f306adddfb720ae158a # master
+    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@53f48f1dd3d6a3fc524966a389fc640fe9fd515d # v1
     with:
       mode: diff
       runner: ubuntu-24.04
