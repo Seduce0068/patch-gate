@@ -100,6 +100,41 @@ fn cli_gate3_hash_writes_0600_summary_and_rejects_symlink_victim() {
 }
 
 #[test]
+fn cli_check_rejects_npm_dir_verify_signature_with_exit_2() {
+    let dir = tmp_dir("npm-sig");
+    let manifest = dir.join("manifest.toml");
+    fs::write(
+        &manifest,
+        format!(
+            "schema_version = 1\n[upstream]\nname = \"demo-npm\"\nkind = \"npm_dir\"\npinned_sha256 = \"{}\"\nverify_signature = true\ntarget_dir = \"{}\"\nspec_file = \"specs/0001.spec\"\n",
+            "0".repeat(64),
+            dir.display()
+        ),
+    )
+    .unwrap();
+
+    let out = Command::new(bin_path())
+        .args(["check", "--manifest"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("verify_signature = true is only supported for kind='git'"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_check_pass_does_not_report_stale_diag_out_and_rejects_path_collision() {
     let dir = tmp_dir("check-diag");
     let repo = dir.join("repo");

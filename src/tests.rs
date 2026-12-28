@@ -1061,6 +1061,22 @@ fn test_gate0_rejects_verify_signature_for_non_git_upstreams() {
     .unwrap();
     assert!(Manifest::load(&tar_mf).is_err());
 
+    let npm_mf = dir.join("npm.toml");
+    fs::write(
+        &npm_mf,
+        format!(
+            "schema_version = 1\n[upstream]\nname = \"demo-npm\"\nkind = \"npm_dir\"\npinned_sha256 = \"{}\"\nverify_signature = true\ntarget_dir = \"{}\"\nspec_file = \"specs/0001.spec\"\n",
+            "0".repeat(64),
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let npm_err = Manifest::load(&npm_mf).unwrap_err();
+    assert!(
+        npm_err.contains("verify_signature = true is only supported for kind='git'"),
+        "unexpected npm_dir verify_signature error: {npm_err}"
+    );
+
     // Programmatically constructed non-git manifest with verify_signature = true must also fail closed.
     let mut logger = Logger::new(None).unwrap();
     let mf = Manifest {

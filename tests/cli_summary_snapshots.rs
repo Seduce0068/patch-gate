@@ -372,8 +372,9 @@ fn parse_summary_fields(json: &str) -> Result<SummaryFields, String> {
 }
 
 fn normalize_path_token(raw: &str, dir: &Path) -> String {
-    let dir_str = dir.to_string_lossy();
-    raw.replace(dir_str.as_ref(), "<TMP_DIR>")
+    let raw = raw.replace('\\', "/");
+    let dir_str = dir.to_string_lossy().replace('\\', "/");
+    raw.replace(dir_str.as_str(), "<TMP_DIR>")
 }
 
 fn capture_summary_case(label: &str, exit_code: i32, summary_json: &str, dir: &Path) -> String {
@@ -727,6 +728,17 @@ fn snapshot_update_guard_rejects_ci_and_invalid_names() {
             "expected invalid snapshot name {invalid:?} to be rejected"
         );
     }
+}
+
+#[test]
+fn normalize_path_token_uses_forward_slashes_for_windows_paths() {
+    assert_eq!(
+        normalize_path_token(
+            "patch-gate-snap-win\\diag-fail.md",
+            Path::new("patch-gate-snap-win")
+        ),
+        "<TMP_DIR>/diag-fail.md"
+    );
 }
 
 #[test]
