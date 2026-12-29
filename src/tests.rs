@@ -1430,19 +1430,3 @@ fn test_gate4_fails_closed_on_non_unix() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
-
-#[test]
-fn test_strip_windows_verbatim_prefix() {
-    assert_eq!(
-        strip_windows_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\demo\0001.patch")),
-        PathBuf::from(r"C:\Users\demo\0001.patch")
-    );
-    assert_eq!(
-        strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\0001.patch")),
-        PathBuf::from(r"\\server\share\0001.patch")
-    );
-    assert_eq!(
-        strip_windows_verbatim_prefix(PathBuf::from("/tmp/0001.patch")),
-        PathBuf::from("/tmp/0001.patch")
-    );
-}

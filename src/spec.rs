@@ -489,4 +489,20 @@ mod tests {
             PathBuf::from("patches/0001.patch")
         );
     }
+
+    #[test]
+    fn test_strip_windows_verbatim_prefix() {
+        assert_eq!(
+            crate::strip_windows_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\demo\0001.patch")),
+            PathBuf::from(r"C:\Users\demo\0001.patch")
+        );
+        assert_eq!(
+            crate::strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\0001.patch")),
+            PathBuf::from(r"\\server\share\0001.patch")
+        );
+        assert_eq!(
+            crate::strip_windows_verbatim_prefix(PathBuf::from("/tmp/0001.patch")),
+            PathBuf::from("/tmp/0001.patch")
+        );
+    }
 }
