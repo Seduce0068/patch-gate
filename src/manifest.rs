@@ -103,6 +103,11 @@ fn expand_path(base_dir: &Path, raw: &str) -> Result<PathBuf, String> {
 }
 
 fn read_bounded_manifest(path: &Path) -> Result<String, String> {
+    let pre_meta = fs::metadata(path)
+        .map_err(|e| format!("failed to read manifest {}: {}", path.display(), e))?;
+    if !pre_meta.is_file() {
+        return Err(format!("manifest {} is not a regular file", path.display()));
+    }
     let file = fs::File::open(path)
         .map_err(|e| format!("failed to read manifest {}: {}", path.display(), e))?;
     let meta = file
