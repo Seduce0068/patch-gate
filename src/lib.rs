@@ -459,6 +459,32 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(out)
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path;
+    };
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{}", unc));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+pub(crate) fn canonicalize_for_external_tool(path: &Path) -> std::io::Result<PathBuf> {
+    let canon = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        Ok(strip_windows_verbatim_prefix(canon))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(canon)
+    }
+}
+
 fn git_with_fsmonitor_disabled(current_dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(current_dir)
@@ -474,7 +500,7 @@ pub fn gate1_strict_apply(
     apply_on_pass: bool,
     logger: &mut Logger,
 ) -> Result<GateOutcome, String> {
-    let abs_patch = fs::canonicalize(patch_file)
+    let abs_patch = canonicalize_for_external_tool(patch_file)
         .map_err(|e| format!("patch not found {}: {}", patch_file.display(), e))?;
 
     let check = git_with_fsmonitor_disabled(worktree)
@@ -1081,7 +1107,7 @@ pub fn run_npm_dir_manifest_check_with_timeout(
     };
 
     let rollback_patch = |logger: &mut Logger, stage: &str, rebuild: bool| -> Result<(), String> {
-        let abs_patch = fs::canonicalize(&spec.patch_file).map_err(|e| {
+        let abs_patch = canonicalize_for_external_tool(&spec.patch_file).map_err(|e| {
             let err = format!(
                 "failed to canonicalize patch {} for rollback after {stage}: {e}",
                 spec.patch_file.display()

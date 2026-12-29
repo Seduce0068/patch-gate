@@ -317,7 +317,7 @@ pub fn prepare_fix_bundle(
     failure_reason: &str,
     out_md: &Path,
 ) -> Result<(), String> {
-    let abs_patch = fs::canonicalize(&spec.patch_file)
+    let abs_patch = crate::canonicalize_for_external_tool(&spec.patch_file)
         .map_err(|e| format!("patch not found {}: {}", spec.patch_file.display(), e))?;
 
     let threeway = Command::new("git")
