@@ -61,4 +61,4 @@ for spec in patchsets/*/specs/*.spec; do
 done
 ```
 
-CI は `.github/workflows/ci.yml`（Rust ゲート + Patchset ハッシュ検証）および `.github/workflows/secret-scan.yml`（`Seduce0068/workflows` の `secret-gates.yml` へ SHA ピン委譲）で実行される。
+CI は `.github/workflows/ci.yml`（Rust ゲート + Patchset ハッシュ検証）、`.github/workflows/repo-hygiene.yml`（軽量衛生ゲート）、`.github/workflows/security-gates.yml`（セキュリティ・PII ゲート）および `.github/workflows/secret-scan.yml`（必須チェック `secret-scan / betterleaks` 維持のため `secret-gates.yml` へ SHA ピン委譲）で実行される。
