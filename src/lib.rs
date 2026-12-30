@@ -488,7 +488,7 @@ pub(crate) fn canonicalize_for_external_tool(path: &Path) -> std::io::Result<Pat
 fn git_with_fsmonitor_disabled(current_dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(current_dir)
-        .args(["-c", "core.fsmonitor=false"]);
+        .args(["-c", "core.fsmonitor=false", "-c", "core.autocrlf=false"]);
     cmd
 }
 
