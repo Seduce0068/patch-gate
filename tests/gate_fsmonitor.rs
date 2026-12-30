@@ -188,7 +188,7 @@ fn cli_gate1_and_gate2_disable_repo_fsmonitor_and_never_run_helper() {
     assert!(
         gate1_lines
             .iter()
-            .any(|line| line.starts_with("-c core.fsmonitor=false -c core.autocrlf=false apply /")),
+            .any(|line| line.starts_with("-c core.fsmonitor=false apply /")),
         "missing git apply: {gate1_lines:?}"
     );
     assert!(
