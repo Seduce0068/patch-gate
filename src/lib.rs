@@ -492,6 +492,14 @@ fn git_with_fsmonitor_disabled(current_dir: &Path) -> Command {
     cmd
 }
 
+fn git_apply_cmd(current_dir: &Path, disable_autocrlf: bool) -> Command {
+    let mut cmd = git_with_fsmonitor_disabled(current_dir);
+    if disable_autocrlf {
+        cmd.args(["-c", "core.autocrlf=false"]);
+    }
+    cmd
+}
+
 /// Gate 1: Strict patch check using `git apply --check` default context matching
 /// (no `--3way`, `--ignore-space-change`, or `-C<n>` relaxation).
 pub fn gate1_strict_apply(
@@ -500,10 +508,20 @@ pub fn gate1_strict_apply(
     apply_on_pass: bool,
     logger: &mut Logger,
 ) -> Result<GateOutcome, String> {
+    gate1_strict_apply_inner(worktree, patch_file, apply_on_pass, false, logger)
+}
+
+fn gate1_strict_apply_inner(
+    worktree: &Path,
+    patch_file: &Path,
+    apply_on_pass: bool,
+    disable_autocrlf: bool,
+    logger: &mut Logger,
+) -> Result<GateOutcome, String> {
     let abs_patch = canonicalize_for_external_tool(patch_file)
         .map_err(|e| format!("patch not found {}: {}", patch_file.display(), e))?;
 
-    let check = git_with_fsmonitor_disabled(worktree)
+    let check = git_apply_cmd(worktree, disable_autocrlf)
         .args(["apply", "--check", "--verbose"])
         .arg(&abs_patch)
         .output()
@@ -512,7 +530,7 @@ pub fn gate1_strict_apply(
     if check.status.success() {
         logger.log(&format!("gate1: PASS strict check {}", abs_patch.display()));
         if apply_on_pass {
-            let apply = git_with_fsmonitor_disabled(worktree)
+            let apply = git_apply_cmd(worktree, disable_autocrlf)
                 .args(["apply"])
                 .arg(&abs_patch)
                 .output()
@@ -527,7 +545,7 @@ pub fn gate1_strict_apply(
     }
 
     let check_err = String::from_utf8_lossy(&check.stderr).trim().to_string();
-    let reverse = git_with_fsmonitor_disabled(worktree)
+    let reverse = git_apply_cmd(worktree, disable_autocrlf)
         .args(["apply", "--reverse", "--check"])
         .arg(&abs_patch)
         .output()
@@ -1096,7 +1114,13 @@ pub fn run_npm_dir_manifest_check_with_timeout(
         return Ok(g3);
     }
 
-    let g1 = gate1_strict_apply(&target_dir, &spec.patch_file, manifest.apply_patch, logger)?;
+    let g1 = gate1_strict_apply_inner(
+        &target_dir,
+        &spec.patch_file,
+        manifest.apply_patch,
+        true,
+        logger,
+    )?;
     let newly_applied = match g1 {
         GateOutcome::Pass => true,
         GateOutcome::AlreadyUpStreamedCandidate if manifest.apply_patch => {
@@ -1115,7 +1139,7 @@ pub fn run_npm_dir_manifest_check_with_timeout(
             logger.log(&format!("gate1: ROLLBACK_FAILED {err}"));
             err
         })?;
-        let mut rev_cmd = git_with_fsmonitor_disabled(&target_dir);
+        let mut rev_cmd = git_apply_cmd(&target_dir, true);
         rev_cmd.args(["apply", "--reverse"]).arg(&abs_patch);
         match run_command_with_timeout(&mut rev_cmd, build_timeout) {
             Ok(CommandRunResult::Exited(rev)) if rev.status.success() => {}
