@@ -6,6 +6,7 @@ use patch_gate::{
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs as unix_fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -106,6 +107,7 @@ fn test_gate4_flock_recovers_after_sigkill() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_gate4_rejects_symlink_lock_file() {
     let dir = unique_tmp_dir("symlink-lock");
