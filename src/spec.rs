@@ -500,10 +500,18 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("patch-gate-spec-test-{}-{}", std::process::id(), uniq));
+        let root = std::env::temp_dir().join(format!(
+            "patch-gate-spec-test-{}-{}",
+            std::process::id(),
+            uniq
+        ));
         let specs = root.join("specs");
         let inside = root.join("patches");
-        let outside = std::env::temp_dir().join(format!("patch-gate-spec-outside-{}-{}", std::process::id(), uniq));
+        let outside = std::env::temp_dir().join(format!(
+            "patch-gate-spec-outside-{}-{}",
+            std::process::id(),
+            uniq
+        ));
         std::fs::create_dir_all(&specs).unwrap();
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
