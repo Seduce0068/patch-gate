@@ -4,8 +4,8 @@ use patch_gate::manifest::{gate0_verify_upstream, Manifest};
 use patch_gate::spec::{prepare_fix_bundle, ParsedPatchSpec};
 use patch_gate::{
     gate1_strict_apply, gate2_watched_symbols, gate3_verify_protected_hashes, gate4_atomic_promote,
-    run_npm_dir_manifest_check, run_spec_check_with_diag, sha256_file, validate_output_path_no_symlink,
-    GateOutcome, Logger, ProtectedFileSpec, WatchedFile,
+    run_npm_dir_manifest_check, run_spec_check_with_diag, sha256_file,
+    validate_output_path_no_symlink, GateOutcome, Logger, ProtectedFileSpec, WatchedFile,
 };
 use std::env;
 use std::fs::{self, OpenOptions};

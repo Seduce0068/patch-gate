@@ -66,7 +66,10 @@ pub struct WatchedFile {
 /// any symlinked ancestor in the parent chain (fail-closed).
 pub fn validate_output_path_no_symlink(path: &Path, label: &str) -> Result<(), String> {
     if path.as_os_str().is_empty() || path.file_name().is_none() {
-        return Err(format!("invalid {label} path {} (must be a file path)", path.display()));
+        return Err(format!(
+            "invalid {label} path {} (must be a file path)",
+            path.display()
+        ));
     }
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
