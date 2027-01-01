@@ -384,7 +384,6 @@ fn test_gate2_added_line_starting_with_plus_plus_is_not_skipped_as_header() {
 }
 
 #[cfg(unix)]
-#[cfg(unix)]
 #[test]
 fn test_gate1_and_gate2_do_not_execute_configured_fsmonitor() {
     use std::os::unix::fs::PermissionsExt;
@@ -1031,7 +1030,6 @@ fn test_npm_dir_build_cmd_failure_rolls_back_patch_for_clean_retry() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
 #[cfg(unix)]
 #[test]
 fn test_gate0_rejects_repo_configured_gpg_programs() {
