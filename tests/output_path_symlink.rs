@@ -15,6 +15,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
     d
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_symlink_target_file() {
     let d = tmp("sym-target");
@@ -29,6 +30,7 @@ fn rejects_symlink_target_file() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_symlink_parent_dir() {
     let d = tmp("sym-parent");
@@ -44,6 +46,7 @@ fn rejects_symlink_parent_dir() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn logger_rejects_symlink_parent_dir() {
     let d = tmp("logger-sym-parent");
