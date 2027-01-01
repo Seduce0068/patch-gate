@@ -62,6 +62,59 @@ pub struct WatchedFile {
     pub symbols: Vec<String>,
 }
 
+/// Reject output paths that are unsafe to write: symlink target, directory, or
+/// any symlinked ancestor in the parent chain (fail-closed).
+pub fn validate_output_path_no_symlink(path: &Path, label: &str) -> Result<(), String> {
+    if path.as_os_str().is_empty() || path.file_name().is_none() {
+        return Err(format!(
+            "invalid {label} path {} (must be a file path)",
+            path.display()
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to write {label} to symlink {} (fail-closed)",
+                path.display()
+            ));
+        }
+        if meta.is_dir() {
+            return Err(format!(
+                "refusing to write {label} to directory {} (fail-closed)",
+                path.display()
+            ));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        for anc in parent.ancestors() {
+            if anc.as_os_str().is_empty() {
+                continue;
+            }
+            match fs::symlink_metadata(anc) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(format!(
+                            "refusing to traverse symlink parent directory {} for {label} {} (fail-closed)",
+                            anc.display(),
+                            path.display()
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!(
+                        "failed to inspect parent directory {} for {label} {}: {} (fail-closed)",
+                        anc.display(),
+                        path.display(),
+                        e
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct Logger {
     file: Option<fs::File>,
 }
@@ -70,14 +123,7 @@ impl Logger {
     pub fn new(path: Option<&Path>) -> Result<Self, String> {
         let file = match path {
             Some(p) => {
-                if let Ok(meta) = fs::symlink_metadata(p) {
-                    if meta.file_type().is_symlink() {
-                        return Err(format!(
-                            "refusing to open symlink log file {} (fail-closed)",
-                            p.display()
-                        ));
-                    }
-                }
+                validate_output_path_no_symlink(p, "log file")?;
                 if let Some(parent) = p.parent() {
                     if !parent.as_os_str().is_empty() {
                         fs::create_dir_all(parent).map_err(|e| {

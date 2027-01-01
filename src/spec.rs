@@ -1,4 +1,4 @@
-use crate::{ProtectedFileSpec, WatchedFile};
+use crate::{validate_output_path_no_symlink, ProtectedFileSpec, WatchedFile};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -405,14 +405,7 @@ pub fn prepare_fix_bundle(
     md.push_str(upstream_log.trim());
     md.push_str("\n```\n");
 
-    if let Ok(meta) = fs::symlink_metadata(out_md) {
-        if meta.file_type().is_symlink() {
-            return Err(format!(
-                "refusing to write diagnostic bundle to symlink {} (fail-closed)",
-                out_md.display()
-            ));
-        }
-    }
+    validate_output_path_no_symlink(out_md, "diagnostic bundle")?;
     let parent = match out_md.parent() {
         Some(p) if !p.as_os_str().is_empty() => {
             fs::create_dir_all(p)

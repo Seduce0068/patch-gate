@@ -4,8 +4,8 @@ use patch_gate::manifest::{gate0_verify_upstream, Manifest};
 use patch_gate::spec::{prepare_fix_bundle, ParsedPatchSpec};
 use patch_gate::{
     gate1_strict_apply, gate2_watched_symbols, gate3_verify_protected_hashes, gate4_atomic_promote,
-    run_npm_dir_manifest_check, run_spec_check_with_diag, sha256_file, GateOutcome, Logger,
-    ProtectedFileSpec, WatchedFile,
+    run_npm_dir_manifest_check, run_spec_check_with_diag, sha256_file,
+    validate_output_path_no_symlink, GateOutcome, Logger, ProtectedFileSpec, WatchedFile,
 };
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -321,43 +321,7 @@ fn format_summary_json(gate: &str, outcome: &GateOutcome, diag_path: Option<&Pat
 }
 
 fn validate_summary_json_path(path: &Path) -> Result<(), String> {
-    if path.as_os_str().is_empty() || path.file_name().is_none() {
-        return Err(format!(
-            "invalid summary json path {} (must be a file path)",
-            path.display()
-        ));
-    }
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(format!(
-                "refusing to write summary json to symlink {} (fail-closed)",
-                path.display()
-            ));
-        }
-        if meta.is_dir() {
-            return Err(format!(
-                "refusing to write summary json to directory {} (fail-closed)",
-                path.display()
-            ));
-        }
-    }
-    if let Some(parent) = path.parent() {
-        for anc in parent.ancestors() {
-            if anc.as_os_str().is_empty() {
-                continue;
-            }
-            if let Ok(meta) = fs::symlink_metadata(anc) {
-                if meta.file_type().is_symlink() {
-                    return Err(format!(
-                        "refusing to traverse symlink parent directory {} for summary json {} (fail-closed)",
-                        anc.display(),
-                        path.display()
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
+    validate_output_path_no_symlink(path, "summary json")
 }
 
 fn write_summary_json_payload(path: &Path, payload: &str) -> Result<(), String> {
