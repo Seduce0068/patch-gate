@@ -483,6 +483,61 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rel_rejects_symlink_escape_outside_patchset_tree() {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "patch-gate-spec-test-{}-{}",
+            std::process::id(),
+            uniq
+        ));
+        let specs = root.join("specs");
+        let inside = root.join("patches");
+        let outside = std::env::temp_dir().join(format!(
+            "patch-gate-spec-outside-{}-{}",
+            std::process::id(),
+            uniq
+        ));
+        std::fs::create_dir_all(&specs).unwrap();
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // Symlink target is outside the patchset root -> must be rejected.
+        let outside_patch = outside.join("0001.patch");
+        std::fs::write(&outside_patch, b"outside").unwrap();
+        let link = specs.join("escape.patch");
+        symlink(&outside_patch, &link).unwrap();
+        let err = resolve_rel(&specs, "escape.patch", "patch_file").unwrap_err();
+        assert!(
+            err.contains("symlink escapes its patchset tree"),
+            "unexpected error: {err}"
+        );
+
+        // Symlink that resolves inside the patchset tree is allowed.
+        let inside_patch = inside.join("0001.patch");
+        std::fs::write(&inside_patch, b"inside").unwrap();
+        let inside_link = specs.join("inside-link.patch");
+        symlink(&inside_patch, &inside_link).unwrap();
+        let resolved = resolve_rel(&specs, "inside-link.patch", "patch_file").unwrap();
+        assert_eq!(resolved, specs.join("inside-link.patch"));
+
+        let _ = std::fs::remove_file(&inside_link);
+        let _ = std::fs::remove_file(&inside_patch);
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&outside_patch);
+        let _ = std::fs::remove_dir(&inside);
+        let _ = std::fs::remove_dir(&specs);
+        let _ = std::fs::remove_dir(&root);
+        let _ = std::fs::remove_dir(&outside);
+    }
+
     #[test]
     fn test_strip_windows_verbatim_prefix() {
         assert_eq!(
